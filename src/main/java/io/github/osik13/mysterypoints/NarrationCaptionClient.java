@@ -57,7 +57,7 @@ public final class NarrationCaptionClient {
             if (player == null) {
                 return;
             }
-            Vec3d delta = Vec3d.ofCenter(packet.target()).subtract(player.getEyePos());
+            Vec3d delta = packet.target().subtract(player.getEyePos());
             float yaw = (float) Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0F;
             float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, delta.horizontalLength()));
             look = new Look(System.nanoTime(), player.getYaw(), player.getPitch(),

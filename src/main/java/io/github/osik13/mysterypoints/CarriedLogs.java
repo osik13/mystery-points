@@ -1,6 +1,9 @@
 package io.github.osik13.mysterypoints;
 
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
@@ -102,13 +105,35 @@ public final class CarriedLogs {
         return isLog(player.getMainHandStack()) || isLog(player.getOffHandStack());
     }
 
-    static BlockPos nearestPlaced(ServerPlayerEntity player, double radius) {
+    static Vec3d nearestCluster(ServerPlayerEntity player, double radius) {
         var world = player.getEntityWorld();
-        return world.getEntitiesByClass(MarkerEntity.class, player.getBoundingBox().expand(radius),
+        List<BlockPos> places = world.getEntitiesByClass(MarkerEntity.class, player.getBoundingBox().expand(radius),
                 marker -> marker.getCommandTags().contains(TAG) && player.squaredDistanceTo(marker) <= radius * radius &&
                     world.getBlockState(marker.getBlockPos()).isOf(Blocks.SPRUCE_LOG))
-            .stream().min(java.util.Comparator.comparingDouble(player::squaredDistanceTo))
-            .map(MarkerEntity::getBlockPos).orElse(null);
+            .stream().map(MarkerEntity::getBlockPos).distinct().sorted(Comparator.comparingLong(BlockPos::asLong)).toList();
+        List<BlockPos> best = List.of();
+        double nearest = Double.POSITIVE_INFINITY;
+        for (BlockPos center : places) {
+            List<BlockPos> cluster = new ArrayList<>();
+            for (BlockPos candidate : places) {
+                if (center.getSquaredDistance(candidate) <= 9) {
+                    cluster.add(candidate);
+                }
+            }
+            double distance = player.squaredDistanceTo(Vec3d.ofCenter(center));
+            if (cluster.size() > best.size() || cluster.size() == best.size() && distance < nearest) {
+                best = cluster;
+                nearest = distance;
+            }
+        }
+        if (best.isEmpty()) {
+            return null;
+        }
+        Vec3d sum = Vec3d.ZERO;
+        for (BlockPos block : best) {
+            sum = sum.add(Vec3d.ofCenter(block));
+        }
+        return sum.multiply(1.0 / best.size());
     }
 
     private static boolean hasTag(ItemStack stack, String tag) {
