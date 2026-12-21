@@ -28,6 +28,7 @@ public final class MysteryPoints implements ModInitializer {
     public void onInitialize() {
         PayloadTypeRegistry.playS2C().register(PointsPayload.ID, PointsPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(NarrationCaption.ID, NarrationCaption.CODEC);
+        PayloadTypeRegistry.playS2C().register(NarrationLook.ID, NarrationLook.CODEC);
         PointsRod.register(this::useRod);
         new CarriedLogs().register();
         new TalkingVillagers().register();

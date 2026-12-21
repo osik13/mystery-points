@@ -1,71 +1,100 @@
 package io.github.osik13.mysterypoints;
 
+import java.util.HashMap;
+import java.util.Map;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.text.Text;
+import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
 
 public final class NarrationCaptionClient {
-    private static Entity speakingEntity;
-    private int entityId = -1;
-    private Entity entity;
-    private Text originalName;
-    private boolean originalVisibility;
-    private String line = "";
+    private static final Map<Integer, Caption> CAPTIONS = new HashMap<>();
+    private Look look;
+
+    private static final class Caption {
+        final String text;
+        Entity entity;
+        Text originalName;
+        boolean originalVisibility;
+
+        Caption(String text) {
+            this.text = text;
+        }
+
+        void restore() {
+            if (entity != null) {
+                entity.setCustomName(originalName);
+                entity.setCustomNameVisible(originalVisibility);
+                entity = null;
+            }
+        }
+    }
+
+    private record Look(long start, float yaw, float pitch, float yawDelta, float pitchDelta) {}
 
     public static boolean isSpeaking(Entity entity) {
-        return speakingEntity == entity;
+        Caption caption = CAPTIONS.get(entity.getId());
+        return caption != null && caption.entity == entity;
     }
 
     void register() {
         ClientPlayNetworking.registerGlobalReceiver(NarrationCaption.ID, (caption, context) -> {
-            if (caption.entityId() != entityId || caption.text().isEmpty()) {
-                restore();
+            Caption previous = CAPTIONS.remove(caption.entityId());
+            if (previous != null) {
+                previous.restore();
             }
-            entityId = caption.text().isEmpty() ? -1 : caption.entityId();
-            line = caption.text();
+            if (!caption.text().isEmpty()) {
+                CAPTIONS.put(caption.entityId(), new Caption(caption.text()));
+            }
             update(context.client());
+        });
+        ClientPlayNetworking.registerGlobalReceiver(NarrationLook.ID, (packet, context) -> {
+            var player = context.client().player;
+            if (player == null) {
+                return;
+            }
+            Vec3d delta = Vec3d.ofCenter(packet.target()).subtract(player.getEyePos());
+            float yaw = (float) Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0F;
+            float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, delta.horizontalLength()));
+            look = new Look(System.nanoTime(), player.getYaw(), player.getPitch(),
+                MathHelper.wrapDegrees(yaw - player.getYaw()), pitch - player.getPitch());
         });
         ClientTickEvents.END_CLIENT_TICK.register(this::update);
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
-            restore();
-            entityId = -1;
-            line = "";
+            CAPTIONS.values().forEach(Caption::restore);
+            CAPTIONS.clear();
+            look = null;
         }));
     }
 
     private void update(MinecraftClient client) {
-        if (entityId < 0 || client.world == null) {
-            return;
+        if (client.world != null) {
+            CAPTIONS.forEach((id, caption) -> {
+                Entity current = client.world.getEntityById(id);
+                if (current != caption.entity) {
+                    caption.restore();
+                    if (current != null) {
+                        caption.entity = current;
+                        caption.originalName = current.getCustomName();
+                        caption.originalVisibility = current.isCustomNameVisible();
+                        current.setCustomName(Text.literal(caption.text));
+                        current.setCustomNameVisible(true);
+                    }
+                }
+            });
         }
-        Entity current = client.world.getEntityById(entityId);
-        if (current != entity) {
-            restore();
-            if (current != null) {
-                entity = current;
-                originalName = current.getCustomName();
-                originalVisibility = current.isCustomNameVisible();
+        if (look != null && client.player != null) {
+            float t = MathHelper.clamp((System.nanoTime() - look.start()) / 720_000_000.0F, 0.0F, 1.0F);
+            float easing = t * t * (3.0F - 2.0F * t);
+            client.player.setYaw(look.yaw() + easing * look.yawDelta());
+            client.player.setPitch(look.pitch() + easing * look.pitchDelta());
+            if (t >= 1.0F) {
+                look = null;
             }
-        }
-        if (entity != null) {
-            speakingEntity = entity;
-            if (entity.getCustomName() == null || !entity.getCustomName().getString().equals(line)) {
-                entity.setCustomName(Text.literal(line));
-            }
-            if (!entity.isCustomNameVisible()) {
-                entity.setCustomNameVisible(true);
-            }
-        }
-    }
-
-    private void restore() {
-        if (entity != null) {
-            entity.setCustomName(originalName);
-            entity.setCustomNameVisible(originalVisibility);
-            entity = null;
-            speakingEntity = null;
         }
     }
 }

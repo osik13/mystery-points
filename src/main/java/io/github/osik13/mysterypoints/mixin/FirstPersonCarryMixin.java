@@ -44,7 +44,11 @@ abstract class FirstPersonCarryMixin {
         matrices.push();
         try {
             float sway = MathHelper.sin(swingProgress * MathHelper.PI);
-            matrices.translate(0.0F, -0.22F - equipProgress * 0.65F + sway * 0.025F, -0.75F);
+            float stride = (float) Math.min(1.0, player.getVelocity().horizontalLength() * 9.0);
+            float phase = (player.age + tickProgress) * 0.65F;
+            matrices.translate(MathHelper.cos(phase) * stride * 0.018F,
+                -0.24F - equipProgress * 0.65F + sway * 0.025F - MathHelper.sin(phase * 2.0F) * stride * 0.027F,
+                -0.75F);
             if (!player.isInvisible()) {
                 matrices.push();
                 matrices.multiply(RotationAxis.POSITIVE_Y.rotationDegrees(90.0F));
