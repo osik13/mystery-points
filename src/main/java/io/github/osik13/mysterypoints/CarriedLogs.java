@@ -35,6 +35,7 @@ import net.minecraft.util.math.Vec3d;
 
 public final class CarriedLogs {
     private static final String TAG = "mystery_points_spruce_log";
+    private static final int[] GROUND_OFFSETS = {0, 1, -1, 2, -2, -3, -4, -5};
     private static final Identifier LOAD_ID = Identifier.of("mystery_points", "log_weight");
     private static final EntityAttributeModifier LOAD =
         new EntityAttributeModifier(LOAD_ID, -0.22, EntityAttributeModifier.Operation.ADD_MULTIPLIED_TOTAL);
@@ -79,9 +80,12 @@ public final class CarriedLogs {
         ServerWorld world = player.getEntityWorld();
         HitResult hit = player.raycast(5.0, 1.0F, false);
         BlockPos target = hit instanceof BlockHitResult block && hit.getType() == HitResult.Type.BLOCK
-            ? block.getBlockPos().offset(block.getSide()) : front(player);
-        if (!canPlace(world, player, target) || !place(world, target)) {
-            player.sendMessage(Text.literal("Здесь нет свободного места для бревна."), true);
+            ? block.getBlockPos().offset(block.getSide()) : null;
+        if (target == null || !canPlace(world, player, target)) {
+            target = findGround(world, player);
+        }
+        if (target == null || !place(world, target)) {
+            player.sendMessage(Text.literal("Впереди нет свободной клетки для бревна. Отойди от стены или наведи прицел на открытую землю."), true);
             return 0;
         }
         player.sendMessage(Text.literal("Особое еловое бревно поставлено. Возьми его правой кнопкой."), false);
@@ -120,30 +124,41 @@ public final class CarriedLogs {
         }
         if (player instanceof ServerPlayerEntity owner) {
             ServerWorld world = owner.getEntityWorld();
-            BlockPos start = front(owner);
-            for (int down = 0; down < 6; down++) {
-                BlockPos pos = start.down(down);
-                if (canPlace(world, owner, pos) && world.getBlockState(pos.down()).isSolidBlock(world, pos.down()) &&
-                    place(world, pos)) {
-                    owner.setStackInHand(hand, ItemStack.EMPTY);
-                    updateWeight(owner);
-                    world.playSound(null, pos, SoundEvents.BLOCK_WOOD_PLACE, SoundCategory.BLOCKS, 1.0F, 0.7F);
-                    return ActionResult.SUCCESS;
-                }
+            BlockPos pos = findGround(world, owner);
+            if (pos != null && place(world, pos)) {
+                owner.setStackInHand(hand, ItemStack.EMPTY);
+                updateWeight(owner);
+                world.playSound(null, pos, SoundEvents.BLOCK_WOOD_PLACE, SoundCategory.BLOCKS, 1.0F, 0.7F);
+            } else {
+                owner.sendMessage(Text.literal("Перед тобой нет места, чтобы сбросить бревно."), true);
             }
-            owner.sendMessage(Text.literal("Перед тобой нет места, чтобы сбросить бревно."), true);
         }
         return ActionResult.SUCCESS;
     }
 
-    private static BlockPos front(PlayerEntity player) {
+    private static BlockPos findGround(ServerWorld world, PlayerEntity player) {
         Vec3d direction = Vec3d.fromPolar(0, player.getYaw());
-        return BlockPos.ofFloored(player.getEntityPos().add(direction.multiply(1.7)));
+        Vec3d origin = player.getEntityPos();
+        BlockPos front = BlockPos.ofFloored(origin.add(direction.multiply(1.7)));
+        for (BlockPos column : BlockPos.iterateOutwards(front, 2, 0, 2)) {
+            if (Vec3d.ofCenter(column).subtract(origin).dotProduct(direction) < 0.65) {
+                continue;
+            }
+            for (int offset : GROUND_OFFSETS) {
+                BlockPos pos = column.up(offset);
+                BlockPos below = pos.down();
+                if (canPlace(world, player, pos) && !world.getBlockState(below).getCollisionShape(world, below).isEmpty()) {
+                    return pos;
+                }
+            }
+        }
+        return null;
     }
 
     private static boolean canPlace(ServerWorld world, PlayerEntity player, BlockPos pos) {
-        return world.getWorldBorder().contains(pos) && world.isAir(pos) &&
-            !new Box(pos).intersects(player.getBoundingBox());
+        Box box = new Box(pos);
+        return !world.isOutOfHeightLimit(pos) && world.getWorldBorder().contains(pos) && world.isAir(pos) &&
+            !box.intersects(player.getBoundingBox()) && world.isSpaceEmpty(player, box);
     }
 
     private static boolean place(ServerWorld world, BlockPos pos) {
