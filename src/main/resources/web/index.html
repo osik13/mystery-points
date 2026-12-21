@@ -11,8 +11,11 @@
 <main>
 <header><span class="gem" aria-hidden="true"></span><h1>Тайные баллы</h1></header>
 <form id="award">
-<label for="player">Игрок на сервере</label>
+<label for="actor">Аккаунт ведущего</label>
+<select id="actor" disabled></select>
+<label for="player">Кому начислять баллы</label>
 <div class="row"><select id="player" required disabled></select><button id="refresh" type="button" aria-label="Обновить список" title="Обновить список">↻</button></div>
+<p id="binding" class="binding" aria-live="polite"></p>
 <button id="submit" class="primary" type="submit" disabled>Начислить +1 балл</button>
 <div class="resets">
 <button id="reset-player" type="button" disabled>Сбросить игроку</button>
@@ -20,6 +23,17 @@
 </div>
 </form>
 <p id="status" role="status" aria-live="polite"></p>
+<section id="inventory" class="inventory" hidden aria-labelledby="inventory-title">
+<h2 id="inventory-title">Инвентарь</h2>
+<div class="vitals">
+<div><div class="vital-caption"><span>Здоровье</span><strong id="health-value"></strong></div><div id="health" class="pips" aria-hidden="true"></div></div>
+<div><div class="vital-caption"><span>Голод</span><strong id="food-value"></strong></div><div id="food" class="pips food" aria-hidden="true"></div></div>
+</div>
+<div id="equipment" class="slots equipment" aria-label="Броня и вторая рука"></div>
+<div id="backpack" class="slots" aria-label="Основной инвентарь"></div>
+<div id="hotbar" class="slots hotbar" aria-label="Панель быстрого доступа"></div>
+<p id="slot-detail" class="slot-detail" aria-live="polite"></p>
+</section>
 </main>
 </body>
 </html>

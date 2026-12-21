@@ -31,11 +31,25 @@ final class WebPanel implements AutoCloseable {
     private final String base;
     private final Executor game;
     private final Supplier<List<OnlinePlayer>> players;
+    private final StateReader state;
+    private final TargetWriter assign;
     private final PlayerMutation award;
     private final PlayerMutation reset;
     private final Callable<Void> resetAll;
+    private final ItemSprites sprites;
 
     record OnlinePlayer(String id, String name, int points) {}
+    record PageState(List<OnlinePlayer> online, List<Directors.ListedPlayer> directors, InventoryView inventory) {}
+
+    @FunctionalInterface
+    interface StateReader {
+        PageState read(UUID selected);
+    }
+
+    @FunctionalInterface
+    interface TargetWriter {
+        boolean assign(UUID actor, UUID target) throws IOException;
+    }
 
     @FunctionalInterface
     interface PlayerMutation {
@@ -43,7 +57,8 @@ final class WebPanel implements AutoCloseable {
     }
 
     static WebPanel start(Path directory, Executor game, Supplier<List<OnlinePlayer>> players,
-                          PlayerMutation award, PlayerMutation reset, Callable<Void> resetAll) throws IOException {
+                          StateReader state, TargetWriter assign, PlayerMutation award, PlayerMutation reset,
+                          Callable<Void> resetAll) throws IOException {
         Files.createDirectories(directory);
         Path path = directory.resolve("mystery-points.properties");
         Properties config = new Properties();
@@ -69,20 +84,45 @@ final class WebPanel implements AutoCloseable {
         if (port < 1 || port > 65535) {
             throw new IOException("Invalid port in " + path);
         }
-        WebPanel panel = new WebPanel(port, key, game, players, award, reset, resetAll);
+        String clientJar = config.getProperty("item-textures-jar", "").strip();
+        ItemSprites sprites = null;
+        if (!clientJar.isEmpty()) {
+            try {
+                sprites = new ItemSprites(Path.of(clientJar));
+            } catch (IOException | RuntimeException error) {
+                MysteryPoints.LOGGER.warn("Could not open Minecraft inventory textures", error);
+            }
+        }
+        WebPanel panel;
+        try {
+            panel = new WebPanel(port, key, game, players, state, assign, award, reset, resetAll, sprites);
+        } catch (IOException | RuntimeException error) {
+            if (sprites != null) {
+                try {
+                    sprites.close();
+                } catch (IOException closeError) {
+                    error.addSuppressed(closeError);
+                }
+            }
+            throw error;
+        }
         panel.http.start();
         MysteryPoints.LOGGER.info("Mystery Points web panel listening on 127.0.0.1:{} (link key in {})", port, path);
         return panel;
     }
 
     private WebPanel(int port, String key, Executor game, Supplier<List<OnlinePlayer>> players,
-                     PlayerMutation award, PlayerMutation reset, Callable<Void> resetAll) throws IOException {
+                     StateReader state, TargetWriter assign, PlayerMutation award, PlayerMutation reset,
+                     Callable<Void> resetAll, ItemSprites sprites) throws IOException {
         this.base = "/" + key;
         this.game = game;
         this.players = players;
+        this.state = state;
+        this.assign = assign;
         this.award = award;
         this.reset = reset;
         this.resetAll = resetAll;
+        this.sprites = sprites;
         http = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 32);
         workers = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32),
             Thread.ofVirtual().name("mystery-points-http-", 0).factory());
@@ -110,7 +150,12 @@ final class WebPanel implements AutoCloseable {
             }
 
             try {
-                switch (path.substring(base.length())) {
+                String route = path.substring(base.length());
+                if (route.startsWith("/items/")) {
+                    sprite(exchange, route.substring("/items/".length()));
+                    return;
+                }
+                switch (route) {
                     case "/" -> asset(exchange, "index.html", "text/html");
                     case "/style.css" -> asset(exchange, "style.css", "text/css");
                     case "/panel.js" -> asset(exchange, "panel.js", "text/javascript");
@@ -121,6 +166,8 @@ final class WebPanel implements AutoCloseable {
                     }
                     case "/api/award" -> changePlayer(exchange, award);
                     case "/api/reset" -> changePlayer(exchange, reset);
+                    case "/api/state" -> state(exchange);
+                    case "/api/target" -> assign(exchange);
                     case "/api/reset-all" -> {
                         if (allowUpdate(exchange)) {
                             onGameThread(resetAll);
@@ -138,6 +185,69 @@ final class WebPanel implements AutoCloseable {
                 Thread.currentThread().interrupt();
             }
         }
+    }
+
+    private void state(HttpExchange exchange) throws IOException, TimeoutException, InterruptedException,
+                                                             ExecutionException {
+        if (!method(exchange, "GET")) {
+            return;
+        }
+        UUID selected = null;
+        String query = exchange.getRequestURI().getRawQuery();
+        if (query != null) {
+            try {
+                if (!query.startsWith("view=")) {
+                    throw new IllegalArgumentException();
+                }
+                selected = UUID.fromString(query.substring(5));
+            } catch (IllegalArgumentException error) {
+                error(exchange, 400, "Выбери игрока.");
+                return;
+            }
+        }
+        UUID view = selected;
+        json(exchange, 200, onGameThread(() -> state.read(view)));
+    }
+
+    private void assign(HttpExchange exchange) throws IOException, TimeoutException, InterruptedException,
+                                                              ExecutionException {
+        if (!allowUpdate(exchange)) {
+            return;
+        }
+        byte[] body = exchange.getRequestBody().readNBytes(74);
+        String pair = new String(body, StandardCharsets.US_ASCII);
+        UUID actor;
+        UUID target;
+        try {
+            if (body.length != 73 || pair.charAt(36) != ':') {
+                throw new IllegalArgumentException();
+            }
+            actor = UUID.fromString(pair.substring(0, 36));
+            target = UUID.fromString(pair.substring(37));
+        } catch (IllegalArgumentException error) {
+            error(exchange, 400, "Выбери аккаунт и получателя.");
+            return;
+        }
+        if (!onGameThread(() -> assign.assign(actor, target))) {
+            error(exchange, 409, "Аккаунт неизвестен или получатель вышел с сервера.");
+            return;
+        }
+        json(exchange, 200, Map.of("target", target));
+    }
+
+    private void sprite(HttpExchange exchange, String item) throws IOException {
+        if (!method(exchange, "GET")) {
+            return;
+        }
+        byte[] png = sprites == null ? null : sprites.get(item);
+        if (png == null) {
+            exchange.sendResponseHeaders(404, -1);
+            return;
+        }
+        exchange.getResponseHeaders().set("Content-Type", "image/png");
+        exchange.getResponseHeaders().set("Cache-Control", "private, max-age=86400");
+        exchange.sendResponseHeaders(200, png.length);
+        exchange.getResponseBody().write(png);
     }
 
     private void changePlayer(HttpExchange exchange, PlayerMutation operation)
@@ -228,5 +338,12 @@ final class WebPanel implements AutoCloseable {
     public void close() {
         http.stop(0);
         workers.shutdownNow();
+        if (sprites != null) {
+            try {
+                sprites.close();
+            } catch (IOException error) {
+                MysteryPoints.LOGGER.warn("Could not close inventory textures", error);
+            }
+        }
     }
 }

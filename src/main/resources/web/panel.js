@@ -1,11 +1,21 @@
 'use strict';
-const player = document.querySelector('#player');
-const submit = document.querySelector('#submit');
-const refresh = document.querySelector('#refresh');
-const resetPlayer = document.querySelector('#reset-player');
-const resetAll = document.querySelector('#reset-all');
-const status = document.querySelector('#status');
+const byId = id => document.querySelector('#' + id);
+const player = byId('player');
+const actor = byId('actor');
+const submit = byId('submit');
+const refresh = byId('refresh');
+const resetPlayer = byId('reset-player');
+const resetAll = byId('reset-all');
+const status = byId('status');
+const binding = byId('binding');
+const inventory = byId('inventory');
 let busy = false;
+let supported = false;
+let sequence = 0;
+let state = { online: [], directors: [] };
+let lastInventory = '';
+let view = sessionStorage.getItem('points-recipient') || '';
+let holder = sessionStorage.getItem('points-director') || '';
 
 function message(text, error = false) {
   status.textContent = text;
@@ -14,10 +24,11 @@ function message(text, error = false) {
 
 function setBusy(value) {
   busy = value;
-  player.disabled = value || !player.options.length;
-  submit.disabled = player.disabled;
-  resetPlayer.disabled = player.disabled;
-  resetAll.disabled = value;
+  actor.disabled = value || !supported;
+  player.disabled = value || !supported || !state.online.length;
+  submit.disabled = player.disabled || !player.value;
+  resetPlayer.disabled = submit.disabled;
+  resetAll.disabled = value || !supported;
   refresh.disabled = value;
 }
 
@@ -28,20 +39,119 @@ async function request(path, options) {
   return result;
 }
 
-async function load(announcement = '') {
-  setBusy(true);
+function options(select, choices, placeholder, value) {
+  if (select.options.length !== choices.length + 1 ||
+      choices.some((entry, index) => select.options[index + 1].value !== entry.id)) {
+    select.replaceChildren(new Option(placeholder, ''),
+      ...choices.map(entry => new Option(entry.label, entry.id)));
+  } else {
+    select.options[0].textContent = placeholder;
+    choices.forEach((entry, index) => { select.options[index + 1].textContent = entry.label; });
+  }
+  select.value = choices.some(entry => entry.id === value) ? value : '';
+}
+
+function showBinding() {
+  const director = state.directors.find(entry => entry.id === holder);
+  const target = state.directors.find(entry => entry.id === director?.target);
+  const online = state.online.some(entry => entry.id === director?.target);
+  binding.textContent = target
+    ? 'Стержень: ' + director.name + ' → ' + target.name + (online ? '' : ' (вышел)')
+    : holder ? 'Выбери получателя, чтобы назначить цель стержня.' : 'Выбери свой игровой ник для привязки стержня.';
+}
+
+function meter(parent, value, max, symbol, color) {
+  const filled = max > 0 ? Math.min(10, Math.max(0, 10 * value / max)) : 0;
+  parent.replaceChildren(...Array.from({ length: 10 }, (_, index) => {
+    const pip = document.createElement('span');
+    pip.className = 'pip';
+    pip.dataset.symbol = symbol;
+    pip.textContent = symbol;
+    pip.style.setProperty('--pip-color', color);
+    pip.style.setProperty('--fill', Math.round(Math.min(1, Math.max(0, filled - index)) * 100) + '%');
+    return pip;
+  }));
+}
+
+function drawSlots(container, items, names = []) {
+  container.replaceChildren(...items.map((item, index) => {
+    const label = names[index] || 'Слот ' + (index + 1);
+    const slot = document.createElement(item ? 'button' : 'span');
+    slot.className = 'slot';
+    if (!item) {
+      slot.classList.add('empty');
+      slot.textContent = names[index] || '';
+      slot.title = label;
+      return slot;
+    }
+    const detail = label + ' · ' + item.name + (item.count > 1 ? ' × ' + item.count : '');
+    slot.type = 'button';
+    slot.title = detail;
+    slot.setAttribute('aria-label', detail);
+    slot.addEventListener('focus', () => { byId('slot-detail').textContent = detail; });
+    slot.addEventListener('click', () => { byId('slot-detail').textContent = detail; });
+
+    const fallback = document.createElement('span');
+    fallback.className = 'fallback';
+    fallback.textContent = item.name.slice(0, 2).toUpperCase();
+    fallback.setAttribute('aria-hidden', 'true');
+    const id = /^minecraft:([a-z0-9_.-]+)$/.exec(item.item);
+    if (id) {
+      const icon = document.createElement('img');
+      icon.alt = '';
+      fallback.hidden = true;
+      icon.addEventListener('error', () => { icon.remove(); fallback.hidden = false; });
+      icon.src = 'items/' + id[1];
+      slot.append(icon);
+    }
+    slot.append(fallback);
+    if (item.count > 1) {
+      const count = document.createElement('strong');
+      count.textContent = item.count;
+      slot.append(count);
+    }
+    return slot;
+  }));
+}
+
+function displayInventory(data) {
+  const next = JSON.stringify([view, data]);
+  if (next === lastInventory) return;
+  lastInventory = next;
+  inventory.hidden = !data;
+  if (!data) return;
+  const observed = state.online.find(entry => entry.id === view);
+  byId('inventory-title').textContent = 'Инвентарь · ' + (observed?.name || '');
+  const format = value => new Intl.NumberFormat('ru', { maximumFractionDigits: 1 }).format(value);
+  byId('health-value').textContent = format(data.health) + ' / ' + format(data.maxHealth)
+    + (data.absorption ? ' (+' + format(data.absorption) + ')' : '');
+  byId('food-value').textContent = data.food + ' / 20';
+  meter(byId('health'), data.health, data.maxHealth, '♥', '#ef6b61');
+  meter(byId('food'), data.food, 20, '◆', '#ffb266');
+  drawSlots(byId('equipment'), data.equipment, ['Голова', 'Нагрудник', 'Поножи', 'Ботинки', 'Вторая рука']);
+  drawSlots(byId('backpack'), data.backpack);
+  drawSlots(byId('hotbar'), data.hotbar);
+  byId('slot-detail').textContent = '';
+}
+
+async function load(announce = '', showError = false) {
+  const current = ++sequence;
   try {
-    const { players } = await request('api/players');
-    const chosen = player.value;
-    player.replaceChildren(...players.map(({ id, name, points }) =>
-      new Option(name + ' · ' + points, id)));
-    if (players.some(({ id }) => id === chosen)) player.value = chosen;
-    message(announcement || (players.length ? '' : 'Сейчас на сервере никого нет.'));
+    const received = await request('api/state' + (view ? '?view=' + encodeURIComponent(view) : ''));
+    if (current !== sequence) return;
+    state = received;
+    supported = true;
+    options(actor, state.directors.map(entry => ({id: entry.id, label: entry.name})),
+      'Выбери свой ник', holder);
+    options(player, state.online.map(entry => ({id: entry.id, label: entry.name + ' · ' + entry.points})),
+      state.online.length ? 'Выбери получателя' : 'На сервере никого нет', view);
+    showBinding();
+    displayInventory(state.inventory);
+    if (announce || showError) message(announce);
   } catch (error) {
-    player.replaceChildren();
-    message(error.message, true);
+    if (current === sequence && showError) message(error.message, true);
   } finally {
-    setBusy(false);
+    if (current === sequence) setBusy(busy);
   }
 }
 
@@ -54,37 +164,67 @@ function post(path, body) {
 }
 
 async function act(change) {
+  if (busy) return;
+  ++sequence;
   setBusy(true);
   try {
-    await change();
+    message(await change());
   } catch (error) {
     message(error.message, true);
   } finally {
     setBusy(false);
+    await load();
   }
 }
 
-async function updatePlayer(path, announce) {
-  const { name, points } = await post(path, player.value);
-  player.selectedOptions[0].textContent = name + ' · ' + points;
-  message(announce(name, points));
+function chooseTarget(value) {
+  view = value;
+  sessionStorage.setItem('points-recipient', view);
 }
 
-refresh.addEventListener('click', () => load());
-document.querySelector('#award').addEventListener('submit', event => {
-  event.preventDefault();
-  if (busy || !player.value) return;
-  act(() => updatePlayer('api/award', (name, points) => name + ' получает +1. Всего ' + points + '.'));
+actor.addEventListener('change', () => {
+  holder = actor.value;
+  sessionStorage.setItem('points-director', holder);
+  const director = state.directors.find(entry => entry.id === holder);
+  if (director) chooseTarget(director.target || '');
+  showBinding();
+  load('', true);
 });
-resetPlayer.addEventListener('click', () => {
-  if (busy || !player.value || !confirm('Сбросить баллы выбранного игрока?')) return;
-  act(() => updatePlayer('api/reset', name => 'Баллы игрока ' + name + ' сброшены.'));
-});
-resetAll.addEventListener('click', () => {
-  if (busy || !confirm('Сбросить баллы всех игроков, включая тех, кто сейчас офлайн?')) return;
+
+player.addEventListener('change', () => {
+  chooseTarget(player.value);
+  if (!holder || !view) {
+    load('', true);
+    return;
+  }
   act(async () => {
-    await post('api/reset-all', '');
-    await load('Баллы всех игроков сброшены.');
+    await post('api/target', holder + ':' + view);
+    return 'Получатель для стержня сохранён.';
   });
 });
-load();
+
+refresh.addEventListener('click', () => load('', true));
+document.querySelector('#award').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!player.value) return;
+  act(async () => {
+    const { name, points } = await post('api/award', player.value);
+    return name + ' получает +1. Всего ' + points + '.';
+  });
+});
+resetPlayer.addEventListener('click', () => {
+  if (!player.value || !confirm('Сбросить баллы выбранного игрока?')) return;
+  act(async () => {
+    const { name } = await post('api/reset', player.value);
+    return 'Баллы игрока ' + name + ' сброшены.';
+  });
+});
+resetAll.addEventListener('click', () => {
+  if (!confirm('Сбросить баллы всех игроков, включая тех, кто сейчас офлайн?')) return;
+  act(async () => {
+    await post('api/reset-all', '');
+    return 'Баллы всех игроков сброшены.';
+  });
+});
+load('', true);
+setInterval(() => { if (!busy && !document.hidden) load(); }, 1500);

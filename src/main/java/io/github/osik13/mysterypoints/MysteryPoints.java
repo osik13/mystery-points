@@ -3,6 +3,7 @@ package io.github.osik13.mysterypoints;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.List;
 import java.util.UUID;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -12,6 +13,7 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.text.Text;
 import net.minecraft.util.WorldSavePath;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,11 +21,13 @@ import org.slf4j.LoggerFactory;
 public final class MysteryPoints implements ModInitializer {
     static final Logger LOGGER = LoggerFactory.getLogger("mystery_points");
     private PointLedger scores;
+    private Directors directors;
     private WebPanel panel;
 
     @Override
     public void onInitialize() {
         PayloadTypeRegistry.playS2C().register(PointsPayload.ID, PointsPayload.CODEC);
+        PointsRod.register(this::useRod);
         ServerLifecycleEvents.SERVER_STARTED.register(this::start);
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             if (panel != null) {
@@ -31,10 +35,18 @@ public final class MysteryPoints implements ModInitializer {
                 panel = null;
             }
             scores = null;
+            directors = null;
         });
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             if (scores != null) {
                 var player = handler.getPlayer();
+                if (directors != null) {
+                    try {
+                        directors.remember(player.getUuid(), player.getName().getString());
+                    } catch (IOException error) {
+                        LOGGER.error("Could not save player in Mystery Points history", error);
+                    }
+                }
                 sync(player, scores.get(player.getUuid()));
             }
         });
@@ -44,14 +56,21 @@ public final class MysteryPoints implements ModInitializer {
         Path file = server.getSavePath(WorldSavePath.ROOT).resolve("mystery-points.json");
         try {
             scores = new PointLedger(file);
+            directors = new Directors(file.resolveSibling("mystery-points-players.json"), Path.of("usercache.json"));
             if (server.isDedicated()) {
                 panel = WebPanel.start(
                     FabricLoader.getInstance().getConfigDir(),
                     server,
-                    () -> server.getPlayerManager().getPlayerList().stream()
-                        .map(player -> online(player, scores.get(player.getUuid())))
-                        .sorted(Comparator.comparing(WebPanel.OnlinePlayer::name, String.CASE_INSENSITIVE_ORDER))
-                        .toList(),
+                    () -> onlinePlayers(server),
+                    selected -> {
+                        var player = selected == null ? null : server.getPlayerManager().getPlayer(selected);
+                        return new WebPanel.PageState(onlinePlayers(server), directors.players(),
+                            player == null ? null : InventoryView.from(player));
+                    },
+                    (actor, target) -> {
+                        var player = server.getPlayerManager().getPlayer(target);
+                        return player != null && directors.assign(actor, target);
+                    },
                     id -> changeScore(server, id, true),
                     id -> changeScore(server, id, false),
                     () -> {
@@ -63,6 +82,30 @@ public final class MysteryPoints implements ModInitializer {
             }
         } catch (IOException | RuntimeException error) {
             LOGGER.error("Could not start Mystery Points", error);
+        }
+    }
+
+    private List<WebPanel.OnlinePlayer> onlinePlayers(MinecraftServer server) {
+        return server.getPlayerManager().getPlayerList().stream()
+            .map(player -> online(player, scores.get(player.getUuid())))
+            .sorted(Comparator.comparing(WebPanel.OnlinePlayer::name, String.CASE_INSENSITIVE_ORDER))
+            .toList();
+    }
+
+    private void useRod(ServerPlayerEntity actor) {
+        UUID target = directors == null ? null : directors.target(actor.getUuid());
+        if (target == null) {
+            actor.sendMessage(Text.literal("Выбери свой ник и получателя на сайте."), true);
+            return;
+        }
+        try {
+            WebPanel.OnlinePlayer updated = changeScore(actor.getEntityWorld().getServer(), target, true);
+            String message = updated == null ? "Выбранный игрок вышел с сервера."
+                : updated.name() + " получает +1. Всего " + updated.points() + ".";
+            actor.sendMessage(Text.literal(message), true);
+        } catch (IOException error) {
+            LOGGER.error("Could not award points from the Mystery Points rod", error);
+            actor.sendMessage(Text.literal("Баллы не сохранены. Попробуй снова."), true);
         }
     }
 
