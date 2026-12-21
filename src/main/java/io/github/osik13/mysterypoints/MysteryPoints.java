@@ -28,6 +28,7 @@ public final class MysteryPoints implements ModInitializer {
     public void onInitialize() {
         PayloadTypeRegistry.playS2C().register(PointsPayload.ID, PointsPayload.CODEC);
         PointsRod.register(this::useRod);
+        new TalkingVillagers().register();
         ServerLifecycleEvents.SERVER_STARTED.register(this::start);
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             if (panel != null) {
