@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "io.github.osik13.mysterypoints.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["PlacementLogMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

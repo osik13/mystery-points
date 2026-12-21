@@ -7,12 +7,17 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.text.Text;
 
-final class NarrationCaptionClient {
+public final class NarrationCaptionClient {
+    private static Entity speakingEntity;
     private int entityId = -1;
     private Entity entity;
     private Text originalName;
     private boolean originalVisibility;
     private String line = "";
+
+    public static boolean isSpeaking(Entity entity) {
+        return speakingEntity == entity;
+    }
 
     void register() {
         ClientPlayNetworking.registerGlobalReceiver(NarrationCaption.ID, (caption, context) -> {
@@ -45,6 +50,7 @@ final class NarrationCaptionClient {
             }
         }
         if (entity != null) {
+            speakingEntity = entity;
             if (entity.getCustomName() == null || !entity.getCustomName().getString().equals(line)) {
                 entity.setCustomName(Text.literal(line));
             }
@@ -59,6 +65,7 @@ final class NarrationCaptionClient {
             entity.setCustomName(originalName);
             entity.setCustomNameVisible(originalVisibility);
             entity = null;
+            speakingEntity = null;
         }
     }
 }

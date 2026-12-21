@@ -10,6 +10,7 @@
     "client": ["io.github.osik13.mysterypoints.PointsHud"]
   },
   "mixins": [
+    "mystery-points.mixins.json",
     { "config": "mystery-points.client.mixins.json", "environment": "client" }
   ],
   "depends": {

@@ -2,6 +2,6 @@
   "required": true,
   "package": "io.github.osik13.mysterypoints.mixin",
   "compatibilityLevel": "JAVA_21",
-  "client": ["PlayerCarryPoseMixin", "FirstPersonCarryMixin"],
+  "client": ["PlayerCarryPoseMixin", "FirstPersonCarryMixin", "SpeechStateMixin", "SpeechPoseMixin"],
   "injectors": { "defaultRequire": 1 }
 }

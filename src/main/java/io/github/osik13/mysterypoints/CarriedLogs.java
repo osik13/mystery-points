@@ -1,5 +1,6 @@
 package io.github.osik13.mysterypoints;
 
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
@@ -27,14 +28,13 @@ import net.minecraft.text.Text;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
 import net.minecraft.util.Identifier;
-import net.minecraft.util.hit.BlockHitResult;
-import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
 public final class CarriedLogs {
     private static final String TAG = "mystery_points_spruce_log";
+    private static final String PLACEMENT_TAG = "mystery_points_spruce_log_stack";
     private static final int[] GROUND_OFFSETS = {0, 1, -1, 2, -2, -3, -4, -5};
     private static final Identifier LOAD_ID = Identifier.of("mystery_points", "log_weight");
     private static final EntityAttributeModifier LOAD =
@@ -45,13 +45,22 @@ public final class CarriedLogs {
             dispatcher.register(CommandManager.literal("mysterypoints")
                 .requires(source -> source.hasPermissionLevel(2))
                 .then(CommandManager.literal("log")
-                    .executes(context -> spawn(context.getSource().getPlayerOrThrow())))));
+                    .executes(context -> give(context.getSource().getPlayerOrThrow(), 64))
+                    .then(CommandManager.argument("count", IntegerArgumentType.integer(1, 64))
+                        .executes(context -> give(context.getSource().getPlayerOrThrow(),
+                            IntegerArgumentType.getInteger(context, "count")))))));
         UseBlockCallback.EVENT.register((player, world, hand, hit) -> {
             ActionResult carrying = release(player, hand);
             if (carrying != ActionResult.PASS) {
                 return carrying;
             }
-            if (hand == Hand.MAIN_HAND && player instanceof ServerPlayerEntity owner && !owner.isSpectator()) {
+            if (player instanceof ServerPlayerEntity owner && !owner.isSpectator()) {
+                if (isPlacementLog(owner.getMainHandStack()) || isPlacementLog(owner.getStackInHand(hand))) {
+                    return ActionResult.PASS;
+                }
+                if (hand != Hand.MAIN_HAND) {
+                    return ActionResult.PASS;
+                }
                 MarkerEntity log = marker(owner.getEntityWorld(), hit.getBlockPos());
                 if (log != null) {
                     take(owner, log, hit.getBlockPos());
@@ -63,33 +72,43 @@ public final class CarriedLogs {
         UseItemCallback.EVENT.register((player, world, hand) -> release(player, hand));
         UseEntityCallback.EVENT.register((player, world, hand, entity, hit) -> release(player, hand));
         PlayerBlockBreakEvents.BEFORE.register((world, player, pos, state, blockEntity) ->
-            !(world instanceof ServerWorld server) || marker(server, pos) == null);
+            player.isCreative() || !(world instanceof ServerWorld server) || marker(server, pos) == null);
+        PlayerBlockBreakEvents.AFTER.register((world, player, pos, state, blockEntity) -> {
+            if (state.isOf(Blocks.SPRUCE_LOG) && world instanceof ServerWorld server) {
+                MarkerEntity marker = markerAt(server, pos);
+                if (marker != null) {
+                    marker.discard();
+                }
+            }
+        });
         ServerTickEvents.END_SERVER_TICK.register(server ->
             server.getPlayerManager().getPlayerList().forEach(CarriedLogs::updateWeight));
     }
 
     public static boolean isLog(ItemStack stack) {
+        return hasTag(stack, TAG);
+    }
+
+    public static boolean isPlacementLog(ItemStack stack) {
+        return hasTag(stack, PLACEMENT_TAG);
+    }
+
+    private static boolean hasTag(ItemStack stack, String tag) {
         if (!stack.isOf(Items.SPRUCE_LOG)) {
             return false;
         }
         var data = stack.get(DataComponentTypes.CUSTOM_DATA);
-        return data != null && data.copyNbt().getBoolean(TAG, false);
+        return data != null && data.copyNbt().getBoolean(tag, false);
     }
 
-    private static int spawn(ServerPlayerEntity player) {
-        ServerWorld world = player.getEntityWorld();
-        HitResult hit = player.raycast(5.0, 1.0F, false);
-        BlockPos target = hit instanceof BlockHitResult block && hit.getType() == HitResult.Type.BLOCK
-            ? block.getBlockPos().offset(block.getSide()) : null;
-        if (target == null || !canPlace(world, player, target)) {
-            target = findGround(world, player);
-        }
-        if (target == null || !place(world, target)) {
-            player.sendMessage(Text.literal("Впереди нет свободной клетки для бревна. Отойди от стены или наведи прицел на открытую землю."), true);
-            return 0;
-        }
-        player.sendMessage(Text.literal("Особое еловое бревно поставлено. Возьми его правой кнопкой."), false);
-        return 1;
+    private static int give(ServerPlayerEntity player, int count) {
+        ItemStack logs = new ItemStack(Items.SPRUCE_LOG, count);
+        NbtCompound data = new NbtCompound();
+        data.putBoolean(PLACEMENT_TAG, true);
+        logs.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(data));
+        player.getInventory().offerOrDrop(logs);
+        player.sendMessage(Text.literal("Получено особых еловых брёвен: " + count + ". Ставь их как обычные блоки."), false);
+        return count;
     }
 
     private static void take(ServerPlayerEntity player, MarkerEntity marker, BlockPos pos) {
@@ -162,23 +181,34 @@ public final class CarriedLogs {
     }
 
     private static boolean place(ServerWorld world, BlockPos pos) {
-        MarkerEntity marker = EntityType.MARKER.create(world, SpawnReason.COMMAND);
-        if (marker == null || !world.setBlockState(pos, Blocks.SPRUCE_LOG.getDefaultState())) {
+        if (!world.setBlockState(pos, Blocks.SPRUCE_LOG.getDefaultState())) {
             return false;
         }
-        marker.setPosition(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
-        marker.addCommandTag(TAG);
-        if (world.spawnEntity(marker)) {
+        if (markPlaced(world, pos)) {
             return true;
         }
         world.removeBlock(pos, false);
         return false;
     }
 
-    private static MarkerEntity marker(ServerWorld world, BlockPos pos) {
-        if (!world.getBlockState(pos).isOf(Blocks.SPRUCE_LOG)) {
-            return null;
+    public static boolean markPlaced(ServerWorld world, BlockPos pos) {
+        if (markerAt(world, pos) != null) {
+            return true;
         }
+        MarkerEntity marker = EntityType.MARKER.create(world, SpawnReason.COMMAND);
+        if (marker == null) {
+            return false;
+        }
+        marker.setPosition(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+        marker.addCommandTag(TAG);
+        return world.spawnEntity(marker);
+    }
+
+    private static MarkerEntity marker(ServerWorld world, BlockPos pos) {
+        return world.getBlockState(pos).isOf(Blocks.SPRUCE_LOG) ? markerAt(world, pos) : null;
+    }
+
+    private static MarkerEntity markerAt(ServerWorld world, BlockPos pos) {
         var matches = world.getEntitiesByClass(MarkerEntity.class, new Box(pos),
             entity -> entity.getCommandTags().contains(TAG));
         return matches.isEmpty() ? null : matches.getFirst();
