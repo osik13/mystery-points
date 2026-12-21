@@ -31,17 +31,19 @@ final class WebPanel implements AutoCloseable {
     private final String base;
     private final Executor game;
     private final Supplier<List<OnlinePlayer>> players;
-    private final Award award;
+    private final PlayerMutation award;
+    private final PlayerMutation reset;
+    private final Callable<Void> resetAll;
 
     record OnlinePlayer(String id, String name, int points) {}
 
     @FunctionalInterface
-    interface Award {
+    interface PlayerMutation {
         OnlinePlayer apply(UUID id) throws IOException;
     }
 
     static WebPanel start(Path directory, Executor game, Supplier<List<OnlinePlayer>> players,
-                          Award award) throws IOException {
+                          PlayerMutation award, PlayerMutation reset, Callable<Void> resetAll) throws IOException {
         Files.createDirectories(directory);
         Path path = directory.resolve("mystery-points.properties");
         Properties config = new Properties();
@@ -67,18 +69,20 @@ final class WebPanel implements AutoCloseable {
         if (port < 1 || port > 65535) {
             throw new IOException("Invalid port in " + path);
         }
-        WebPanel panel = new WebPanel(port, key, game, players, award);
+        WebPanel panel = new WebPanel(port, key, game, players, award, reset, resetAll);
         panel.http.start();
         MysteryPoints.LOGGER.info("Mystery Points web panel listening on 127.0.0.1:{} (link key in {})", port, path);
         return panel;
     }
 
     private WebPanel(int port, String key, Executor game, Supplier<List<OnlinePlayer>> players,
-                     Award award) throws IOException {
+                     PlayerMutation award, PlayerMutation reset, Callable<Void> resetAll) throws IOException {
         this.base = "/" + key;
         this.game = game;
         this.players = players;
         this.award = award;
+        this.reset = reset;
+        this.resetAll = resetAll;
         http = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 32);
         workers = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32),
             Thread.ofVirtual().name("mystery-points-http-", 0).factory());
@@ -115,7 +119,14 @@ final class WebPanel implements AutoCloseable {
                             json(exchange, 200, Map.of("players", onGameThread(players::get)));
                         }
                     }
-                    case "/api/award" -> award(exchange);
+                    case "/api/award" -> changePlayer(exchange, award);
+                    case "/api/reset" -> changePlayer(exchange, reset);
+                    case "/api/reset-all" -> {
+                        if (allowUpdate(exchange)) {
+                            onGameThread(resetAll);
+                            json(exchange, 200, Map.of("reset", true));
+                        }
+                    }
                     default -> error(exchange, 404, "Страница не найдена.");
                 }
             } catch (TimeoutException e) {
@@ -129,13 +140,9 @@ final class WebPanel implements AutoCloseable {
         }
     }
 
-    private void award(HttpExchange exchange) throws IOException, TimeoutException, InterruptedException,
-                                                        ExecutionException {
-        if (!method(exchange, "POST")) {
-            return;
-        }
-        if (!"award".equals(exchange.getRequestHeaders().getFirst("X-Mystery-Points"))) {
-            error(exchange, 403, "Обнови страницу и попробуй снова.");
+    private void changePlayer(HttpExchange exchange, PlayerMutation operation)
+        throws IOException, TimeoutException, InterruptedException, ExecutionException {
+        if (!allowUpdate(exchange)) {
             return;
         }
         byte[] body = exchange.getRequestBody().readNBytes(37);
@@ -152,12 +159,23 @@ final class WebPanel implements AutoCloseable {
             return;
         }
 
-        OnlinePlayer updated = onGameThread(() -> award.apply(id));
+        OnlinePlayer updated = onGameThread(() -> operation.apply(id));
         if (updated == null) {
             error(exchange, 409, "Игрок вышел с сервера. Обнови список.");
             return;
         }
         json(exchange, 200, updated);
+    }
+
+    private static boolean allowUpdate(HttpExchange exchange) throws IOException {
+        if (!method(exchange, "POST")) {
+            return false;
+        }
+        if (!"update".equals(exchange.getRequestHeaders().getFirst("X-Mystery-Points"))) {
+            error(exchange, 403, "Обнови страницу и попробуй снова.");
+            return false;
+        }
+        return true;
     }
 
     private <T> T onGameThread(Callable<T> work) throws InterruptedException, ExecutionException, TimeoutException {

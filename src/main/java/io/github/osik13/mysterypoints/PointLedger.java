@@ -38,6 +38,25 @@ final class PointLedger {
         int points = Math.incrementExact(get(player));
         Map<UUID, Integer> updated = new HashMap<>(scores);
         updated.put(player, points);
+        save(updated);
+        return points;
+    }
+
+    void reset(UUID player) throws IOException {
+        if (scores.containsKey(player)) {
+            Map<UUID, Integer> updated = new HashMap<>(scores);
+            updated.remove(player);
+            save(updated);
+        }
+    }
+
+    void resetAll() throws IOException {
+        if (!scores.isEmpty()) {
+            save(new HashMap<>());
+        }
+    }
+
+    private void save(Map<UUID, Integer> updated) throws IOException {
         Path temporary = Files.createTempFile(file.getParent(), "mystery-points-", ".tmp");
         try {
             Files.writeString(temporary, JSON.toJson(updated));
@@ -46,6 +65,5 @@ final class PointLedger {
             Files.deleteIfExists(temporary);
         }
         scores = updated;
-        return points;
     }
 }

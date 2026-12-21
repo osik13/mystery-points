@@ -52,7 +52,13 @@ public final class MysteryPoints implements ModInitializer {
                         .map(player -> online(player, scores.get(player.getUuid())))
                         .sorted(Comparator.comparing(WebPanel.OnlinePlayer::name, String.CASE_INSENSITIVE_ORDER))
                         .toList(),
-                    id -> award(server, id)
+                    id -> changeScore(server, id, true),
+                    id -> changeScore(server, id, false),
+                    () -> {
+                        scores.resetAll();
+                        server.getPlayerManager().getPlayerList().forEach(player -> sync(player, 0));
+                        return null;
+                    }
                 );
             }
         } catch (IOException | RuntimeException error) {
@@ -60,13 +66,18 @@ public final class MysteryPoints implements ModInitializer {
         }
     }
 
-    private WebPanel.OnlinePlayer award(MinecraftServer server, UUID id) throws IOException {
+    private WebPanel.OnlinePlayer changeScore(MinecraftServer server, UUID id, boolean award) throws IOException {
         ServerPlayerEntity player = server.getPlayerManager().getPlayer(id);
         if (player == null) {
             return null;
         }
 
-        int points = scores.award(id);
+        int points = 0;
+        if (award) {
+            points = scores.award(id);
+        } else {
+            scores.reset(id);
+        }
         sync(player, points);
         return online(player, points);
     }
