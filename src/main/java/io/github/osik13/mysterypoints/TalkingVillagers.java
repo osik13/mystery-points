@@ -42,6 +42,8 @@ final class TalkingVillagers {
     private static final String KIND = "mystery_points_villager_2";
     private static final String PARTNER = "mystery_points_partner_";
     private static final String LAST_INSULT = "mystery_points_last_insult_";
+    private static final String LAST_GREETING = "mystery_points_last_greeting_";
+    private static final String LAST_COMFORT = "mystery_points_last_comfort_";
     private static final String WALKABLE = "mystery_points_walkable";
     private static final double TALK_RADIUS = 4;
     private static final double VOICE_RADIUS = 20;
@@ -56,7 +58,13 @@ final class TalkingVillagers {
     private final Map<UUID, UUID> walkTargets = new HashMap<>();
     private final Voice villagerVoice = Voice.load("villager_voice", 8620);
     private final Voice turtleVoice = Voice.load("turtle_voice", 8960);
-    private final Voice greeting = Voice.load("dialogue_1_1", 1520);
+    private final List<Voice> greetings = List.of(
+        Voice.load("dialogue_1_1", 1520),
+        Voice.load("dialogue_1_3", 1820),
+        Voice.load("dialogue_1_4", 1660),
+        Voice.load("dialogue_1_7", 1460),
+        Voice.load("dialogue_1_10", 1400)
+    );
     private final List<Voice> insults = loadInsults();
     private final List<Voice> comforts = List.of(
         Voice.load("dialogue_1_2", 2600),
@@ -171,9 +179,7 @@ final class TalkingVillagers {
         });
         ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> {
             if (entity instanceof MobEntity mob && isNarrator(mob)) {
-                if (mob.addCommandTag(WALKABLE)) {
-                    mob.setAiDisabled(false);
-                }
+                configureMovement(mob);
                 if (isDialogueMob(mob)) {
                     dialogueMobs.put(mob.getUuid(), mob);
                 }
@@ -212,7 +218,7 @@ final class TalkingVillagers {
         }
         narrator.setPersistent();
         narrator.addCommandTag(TAG);
-        narrator.addCommandTag(WALKABLE);
+        configureMovement(narrator);
         if (!world.spawnEntity(narrator)) {
             player.sendMessage(Text.literal("Не удалось поставить говорящего персонажа."), false);
             return 0;
@@ -259,7 +265,11 @@ final class TalkingVillagers {
                 if (inRange(player, anchor, TALK_RADIUS) || inRange(player, speaker, TALK_RADIUS)) {
                     session.radius = TALK_RADIUS;
                 }
-                progress(player, session);
+                if (session.phase == Phase.DONE && anchor instanceof MobEntity narrator && isDialogueMob(narrator)) {
+                    startNearby(player, true);
+                } else {
+                    progress(player, session);
+                }
                 return;
             }
             stop(player);
@@ -267,8 +277,13 @@ final class TalkingVillagers {
         if (!player.isAlive() || player.isSpectator()) {
             return;
         }
-        world.getEntitiesByClass(MobEntity.class, player.getBoundingBox().expand(TALK_RADIUS),
-                narrator -> inRange(player, narrator, TALK_RADIUS) && canStart(narrator))
+        startNearby(player, false);
+    }
+
+    private void startNearby(ServerPlayerEntity player, boolean dialogueOnly) {
+        player.getEntityWorld().getEntitiesByClass(MobEntity.class, player.getBoundingBox().expand(TALK_RADIUS),
+                narrator -> (!dialogueOnly || isDialogueMob(narrator)) &&
+                    inRange(player, narrator, TALK_RADIUS) && canStart(narrator))
             .stream().min(Comparator.comparingDouble(player::squaredDistanceTo))
             .ifPresent(narrator -> start(player, narrator));
     }
@@ -300,38 +315,35 @@ final class TalkingVillagers {
             if (insults.isEmpty()) {
                 return;
             }
-            voice = chooseInsult(narrator);
+            voice = chooseLine(narrator, insults, LAST_INSULT);
         } else if (narrator.getCommandTags().contains(KIND)) {
-            voice = greeting;
+            voice = chooseLine(narrator, greetings, LAST_GREETING);
         } else {
             voice = narrator.getType() == EntityType.TURTLE ? turtleVoice : villagerVoice;
         }
         listeners.put(player.getUuid(), session);
         speak(player, session, narrator, voice);
-        if (isDialogueMob(narrator)) {
-            readyAt.put(narrator.getUuid(), System.nanoTime() + silence(narrator));
-        }
     }
 
-    private Voice chooseInsult(MobEntity narrator) {
-        String oldTag = narrator.getCommandTags().stream().filter(tag -> tag.startsWith(LAST_INSULT))
+    private static Voice chooseLine(MobEntity narrator, List<Voice> lines, String tagPrefix) {
+        String oldTag = narrator.getCommandTags().stream().filter(tag -> tag.startsWith(tagPrefix))
             .findFirst().orElse(null);
         int previous = -1;
         if (oldTag != null) {
             try {
-                previous = Integer.parseInt(oldTag.substring(LAST_INSULT.length()));
+                previous = Integer.parseInt(oldTag.substring(tagPrefix.length()));
             } catch (NumberFormatException ignored) {
                 // Older or manually edited entity data can be replaced by a valid index.
             }
             narrator.removeCommandTag(oldTag);
         }
-        boolean skipPrevious = previous >= 0 && previous < insults.size() && insults.size() > 1;
-        int index = narrator.getRandom().nextInt(insults.size() - (skipPrevious ? 1 : 0));
+        boolean skipPrevious = previous >= 0 && previous < lines.size() && lines.size() > 1;
+        int index = narrator.getRandom().nextInt(lines.size() - (skipPrevious ? 1 : 0));
         if (skipPrevious && index >= previous) {
             index++;
         }
-        narrator.addCommandTag(LAST_INSULT + index);
-        return insults.get(index);
+        narrator.addCommandTag(tagPrefix + index);
+        return lines.get(index);
     }
 
     private void speak(ServerPlayerEntity owner, Session session, MobEntity speaker, Voice voice) {
@@ -339,7 +351,6 @@ final class TalkingVillagers {
         session.speaker = speaker.getUuid();
         session.started = System.nanoTime();
         stopWalking(speaker);
-        look(owner, speaker.getEyePos());
         var world = owner.getEntityWorld();
         for (ServerPlayerEntity audience : world.getServer().getPlayerManager().getPlayerList()) {
             if (near(audience, speaker, VOICE_RADIUS)) {
@@ -399,14 +410,14 @@ final class TalkingVillagers {
             MobEntity rude = dialogueMobs.get(session.anchor);
             MobEntity kind = rude == null ? null : partner(rude);
             long now = System.nanoTime();
-            if (kind == null) {
+            if (kind == null || now >= session.respondAt + 9_000_000_000L) {
                 finish(owner, session);
             } else if (occupiedByAnother(kind.getUuid(), session)) {
                 return;
             } else if (near(owner, kind, TALK_RADIUS)) {
                 if (now >= session.respondAt) {
                     session.phase = Phase.COMFORT;
-                    speak(owner, session, kind, comforts.get(kind.getRandom().nextInt(comforts.size())));
+                    speak(owner, session, kind, chooseLine(kind, comforts, LAST_COMFORT));
                 }
             } else if (now >= session.nextWalk) {
                 walkToward(kind, owner, 0.52F);
@@ -436,7 +447,7 @@ final class TalkingVillagers {
         if (anchor == null) {
             return;
         }
-        long next = System.nanoTime() + silence(anchor);
+        long next = System.nanoTime() + (9_000L + anchor.getRandom().nextInt(4_001)) * 1_000_000L;
         readyAt.put(anchor.getUuid(), next);
         MobEntity partner = partner(anchor);
         if (partner != null) {
@@ -607,6 +618,20 @@ final class TalkingVillagers {
     private static boolean isNarrator(MobEntity narrator) {
         return narrator.isAlive() && narrator.getCommandTags().contains(TAG) &&
             (narrator.getType() == EntityType.VILLAGER || narrator.getType() == EntityType.TURTLE);
+    }
+
+    static boolean isStationaryNarrator(Entity entity) {
+        return entity instanceof MobEntity narrator && isNarrator(narrator) && !isDialogueMob(narrator);
+    }
+
+    private static void configureMovement(MobEntity narrator) {
+        if (isStationaryNarrator(narrator)) {
+            narrator.setAiDisabled(true);
+            narrator.setNoGravity(true);
+            narrator.setVelocity(Vec3d.ZERO);
+        } else if (narrator.addCommandTag(WALKABLE)) {
+            narrator.setAiDisabled(false);
+        }
     }
 
     private static boolean near(ServerPlayerEntity player, MobEntity speaker, double radius) {

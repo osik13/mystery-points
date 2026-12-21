@@ -2,7 +2,7 @@ plugins {
     id 'fabric-loom' version '1.16.3'
 }
 group = 'io.github.osik13'
-version = '1.7.0'
+version = '1.8.0'
 
 repositories {
     mavenCentral()

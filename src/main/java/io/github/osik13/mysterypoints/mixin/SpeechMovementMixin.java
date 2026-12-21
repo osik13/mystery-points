@@ -11,7 +11,6 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
 abstract class SpeechMovementMixin {
     @ModifyVariable(method = "move", at = @At("HEAD"), argsOnly = true, ordinal = 0)
     private Vec3d holdSpeakingNpc(Vec3d movement) {
-        return NpcSpeechMovement.blocksHorizontalMovement((Entity) (Object) this)
-            ? new Vec3d(0, movement.y, 0) : movement;
+        return NpcSpeechMovement.limit((Entity) (Object) this, movement);
     }
 }
