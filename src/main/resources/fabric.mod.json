@@ -9,6 +9,9 @@
     "main": ["io.github.osik13.mysterypoints.MysteryPoints"],
     "client": ["io.github.osik13.mysterypoints.PointsHud"]
   },
+  "mixins": [
+    { "config": "mystery-points.client.mixins.json", "environment": "client" }
+  ],
   "depends": {
     "fabricloader": ">=0.17.3",
     "minecraft": "1.21.10",

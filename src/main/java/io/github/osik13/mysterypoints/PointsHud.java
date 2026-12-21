@@ -18,6 +18,7 @@ public final class PointsHud implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        new NarrationCaptionClient().register();
         ClientPlayNetworking.registerGlobalReceiver(PointsPayload.ID, (payload, context) -> {
             if (points >= 0 && payload.points() > points) {
                 context.client().getSoundManager().play(
