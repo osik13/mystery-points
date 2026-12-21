@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "mystery_points",
+  "version": "${version}",
+  "name": "Тайные баллы",
+  "description": "Серверные баллы с веб-панелью и счётчиком в игре.",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["io.github.osik13.mysterypoints.MysteryPoints"],
+    "client": ["io.github.osik13.mysterypoints.PointsHud"]
+  },
+  "depends": {
+    "fabricloader": ">=0.17.3",
+    "minecraft": "1.21.10",
+    "java": ">=21",
+    "fabric-api": ">=0.135.0"
+  }
+}

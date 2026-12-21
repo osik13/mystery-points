@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Тайные баллы</title>
+<link rel="stylesheet" href="style.css">
+<script src="panel.js" defer></script>
+</head>
+<body>
+<main>
+<header><span class="gem" aria-hidden="true"></span><h1>Тайные баллы</h1></header>
+<form id="award">
+<label for="player">Игрок на сервере</label>
+<div class="row"><select id="player" required disabled></select><button id="refresh" type="button" aria-label="Обновить список" title="Обновить список">↻</button></div>
+<button id="submit" class="primary" type="submit" disabled>Начислить +1 балл</button>
+</form>
+<p id="status" role="status" aria-live="polite"></p>
+</main>
+</body>
+</html>
