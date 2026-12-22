@@ -1,6 +1,9 @@
 'use strict';
 const byId = id => document.querySelector('#' + id);
 const player = byId('player');
+const labelEditor = byId('label-editor');
+const playerLabel = byId('player-label');
+const saveLabel = byId('save-label');
 const actor = byId('actor');
 const submit = byId('submit');
 const refresh = byId('refresh');
@@ -14,6 +17,7 @@ let supported = false;
 let sequence = 0;
 let state = { online: [], directors: [] };
 let lastInventory = '';
+let labelOwner = '';
 let view = sessionStorage.getItem('points-recipient') || '';
 let holder = sessionStorage.getItem('points-director') || '';
 
@@ -28,8 +32,21 @@ function setBusy(value) {
   player.disabled = value || !supported || !state.online.length;
   submit.disabled = player.disabled || !player.value;
   resetPlayer.disabled = submit.disabled;
+  playerLabel.disabled = submit.disabled;
+  saveLabel.disabled = submit.disabled || playerLabel.value.trim() === playerLabel.defaultValue;
   resetAll.disabled = value || !supported;
   refresh.disabled = value;
+}
+
+function showLabelEditor() {
+  const selected = state.online.find(entry => entry.id === player.value);
+  labelEditor.hidden = !selected;
+  const saved = selected?.label ?? '';
+  if (labelOwner !== player.value || playerLabel.value === playerLabel.defaultValue) {
+    playerLabel.value = saved;
+  }
+  playerLabel.defaultValue = saved;
+  labelOwner = player.value;
 }
 
 async function request(path, options) {
@@ -145,6 +162,7 @@ async function load(announce = '', showError = false) {
       'Выбери свой ник', holder);
     options(player, state.online.map(entry => ({id: entry.id, label: entry.name + ' · ' + entry.points})),
       state.online.length ? 'Выбери получателя' : 'На сервере никого нет', view);
+    showLabelEditor();
     showBinding();
     displayInventory(state.inventory);
     if (announce || showError) message(announce);
@@ -193,6 +211,8 @@ actor.addEventListener('change', () => {
 
 player.addEventListener('change', () => {
   chooseTarget(player.value);
+  showLabelEditor();
+  setBusy(busy);
   if (!holder || !view) {
     load('', true);
     return;
@@ -200,6 +220,23 @@ player.addEventListener('change', () => {
   act(async () => {
     await post('api/target', holder + ':' + view);
     return 'Получатель для стержня сохранён.';
+  });
+});
+
+playerLabel.addEventListener('input', () => setBusy(busy));
+playerLabel.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    saveLabel.click();
+  }
+});
+saveLabel.addEventListener('click', () => {
+  if (!player.value || labelOwner !== player.value) return;
+  act(async () => {
+    const { label } = await post('api/label', player.value + ':' + playerLabel.value.trim());
+    playerLabel.value = label;
+    playerLabel.defaultValue = label;
+    return label ? 'Текст над игроком сохранён.' : 'Ник над игроком восстановлен.';
   });
 });
 

@@ -33,12 +33,13 @@ final class WebPanel implements AutoCloseable {
     private final Supplier<List<OnlinePlayer>> players;
     private final StateReader state;
     private final TargetWriter assign;
+    private final LabelWriter label;
     private final PlayerMutation award;
     private final PlayerMutation reset;
     private final Callable<Void> resetAll;
     private final ItemSprites sprites;
 
-    record OnlinePlayer(String id, String name, int points) {}
+    record OnlinePlayer(String id, String name, int points, String label) {}
     record PageState(List<OnlinePlayer> online, List<Directors.ListedPlayer> directors, InventoryView inventory) {}
 
     @FunctionalInterface
@@ -52,12 +53,17 @@ final class WebPanel implements AutoCloseable {
     }
 
     @FunctionalInterface
+    interface LabelWriter {
+        boolean save(UUID id, String label) throws IOException;
+    }
+
+    @FunctionalInterface
     interface PlayerMutation {
         OnlinePlayer apply(UUID id) throws IOException;
     }
 
     static WebPanel start(Path directory, Executor game, Supplier<List<OnlinePlayer>> players,
-                          StateReader state, TargetWriter assign, PlayerMutation award, PlayerMutation reset,
+                          StateReader state, TargetWriter assign, LabelWriter label, PlayerMutation award, PlayerMutation reset,
                           Callable<Void> resetAll) throws IOException {
         Files.createDirectories(directory);
         Path path = directory.resolve("mystery-points.properties");
@@ -95,7 +101,7 @@ final class WebPanel implements AutoCloseable {
         }
         WebPanel panel;
         try {
-            panel = new WebPanel(port, key, game, players, state, assign, award, reset, resetAll, sprites);
+            panel = new WebPanel(port, key, game, players, state, assign, label, award, reset, resetAll, sprites);
         } catch (IOException | RuntimeException error) {
             if (sprites != null) {
                 try {
@@ -112,13 +118,14 @@ final class WebPanel implements AutoCloseable {
     }
 
     private WebPanel(int port, String key, Executor game, Supplier<List<OnlinePlayer>> players,
-                     StateReader state, TargetWriter assign, PlayerMutation award, PlayerMutation reset,
+                     StateReader state, TargetWriter assign, LabelWriter label, PlayerMutation award, PlayerMutation reset,
                      Callable<Void> resetAll, ItemSprites sprites) throws IOException {
         this.base = "/" + key;
         this.game = game;
         this.players = players;
         this.state = state;
         this.assign = assign;
+        this.label = label;
         this.award = award;
         this.reset = reset;
         this.resetAll = resetAll;
@@ -168,6 +175,7 @@ final class WebPanel implements AutoCloseable {
                     case "/api/reset" -> changePlayer(exchange, reset);
                     case "/api/state" -> state(exchange);
                     case "/api/target" -> assign(exchange);
+                    case "/api/label" -> saveLabel(exchange);
                     case "/api/reset-all" -> {
                         if (allowUpdate(exchange)) {
                             onGameThread(resetAll);
@@ -248,6 +256,36 @@ final class WebPanel implements AutoCloseable {
         exchange.getResponseHeaders().set("Cache-Control", "private, max-age=86400");
         exchange.sendResponseHeaders(200, png.length);
         exchange.getResponseBody().write(png);
+    }
+
+    private void saveLabel(HttpExchange exchange) throws IOException, TimeoutException, InterruptedException,
+        ExecutionException {
+        if (!allowUpdate(exchange)) {
+            return;
+        }
+        byte[] body = exchange.getRequestBody().readNBytes(37 + 80 * 4 + 1);
+        String data = new String(body, StandardCharsets.UTF_8);
+        UUID id;
+        if (data.length() < 37 || body.length > 37 + 80 * 4 || data.charAt(36) != ':') {
+            error(exchange, 400, "Выбери игрока и введи текст до 80 символов.");
+            return;
+        }
+        try {
+            id = UUID.fromString(data.substring(0, 36));
+        } catch (IllegalArgumentException exception) {
+            error(exchange, 400, "Выбери игрока.");
+            return;
+        }
+        String text = data.substring(37).strip();
+        if (text.length() > 80 || text.codePoints().anyMatch(c -> Character.isISOControl(c) || c == '§')) {
+            error(exchange, 400, "Введи до 80 символов обычного текста в одну строку.");
+            return;
+        }
+        if (!onGameThread(() -> label.save(id, text))) {
+            error(exchange, 409, "Игрок вышел с сервера. Обнови список.");
+            return;
+        }
+        json(exchange, 200, Map.of("label", text));
     }
 
     private void changePlayer(HttpExchange exchange, PlayerMutation operation)

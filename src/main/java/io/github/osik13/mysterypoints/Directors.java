@@ -17,7 +17,7 @@ final class Directors {
     private final Path file;
     private final Map<UUID, Entry> known;
 
-    record Entry(String name, UUID target) {}
+    record Entry(String name, UUID target, String label) {}
     record ListedPlayer(UUID id, String name, UUID target) {}
     private record CachedProfile(UUID uuid, String name) {}
     private record Saved(Map<UUID, Entry> players) {}
@@ -39,7 +39,7 @@ final class Directors {
                 if (cached != null) {
                     for (CachedProfile profile : cached) {
                         if (profile != null && profile.uuid() != null && profile.name() != null) {
-                            known.putIfAbsent(profile.uuid(), new Entry(profile.name(), null));
+                            known.putIfAbsent(profile.uuid(), new Entry(profile.name(), null, null));
                         }
                     }
                 }
@@ -55,7 +55,7 @@ final class Directors {
         if (previous != null && previous.name().equals(name)) {
             return;
         }
-        update(id, new Entry(name, previous == null ? null : previous.target()));
+        update(id, new Entry(name, previous == null ? null : previous.target(), previous == null ? null : previous.label()));
     }
 
     boolean assign(UUID actor, UUID target) throws IOException {
@@ -63,13 +63,22 @@ final class Directors {
         if (previous == null) {
             return false;
         }
-        update(actor, new Entry(previous.name(), target));
+        update(actor, new Entry(previous.name(), target, previous.label()));
         return true;
     }
 
     UUID target(UUID actor) {
         Entry entry = known.get(actor);
         return entry == null ? null : entry.target();
+    }
+
+    String label(UUID id) {
+        Entry entry = known.get(id);
+        return entry == null ? null : entry.label();
+    }
+
+    void setLabel(UUID id, String name, String label) throws IOException {
+        update(id, new Entry(name, target(id), label.isEmpty() ? null : label));
     }
 
     List<ListedPlayer> players() {

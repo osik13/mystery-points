@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
@@ -50,10 +51,12 @@ public final class MysteryPoints implements ModInitializer {
                     } catch (IOException error) {
                         LOGGER.error("Could not save player in Mystery Points history", error);
                     }
+                    restoreLabel(player);
                 }
                 sync(player, scores.get(player.getUuid()));
             }
         });
+        ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, player, alive) -> restoreLabel(player));
     }
 
     private void start(MinecraftServer server) {
@@ -74,6 +77,15 @@ public final class MysteryPoints implements ModInitializer {
                     (actor, target) -> {
                         var player = server.getPlayerManager().getPlayer(target);
                         return player != null && directors.assign(actor, target);
+                    },
+                    (id, label) -> {
+                        var player = server.getPlayerManager().getPlayer(id);
+                        if (player == null) {
+                            return false;
+                        }
+                        directors.setLabel(id, player.getName().getString(), label);
+                        player.setCustomName(label.isEmpty() ? null : Text.literal(label));
+                        return true;
                     },
                     id -> changeScore(server, id, true),
                     id -> changeScore(server, id, false),
@@ -129,8 +141,16 @@ public final class MysteryPoints implements ModInitializer {
         return online(player, points);
     }
 
-    private static WebPanel.OnlinePlayer online(ServerPlayerEntity player, int points) {
-        return new WebPanel.OnlinePlayer(player.getUuid().toString(), player.getName().getString(), points);
+    private WebPanel.OnlinePlayer online(ServerPlayerEntity player, int points) {
+        return new WebPanel.OnlinePlayer(player.getUuid().toString(), player.getName().getString(), points,
+            directors == null ? null : directors.label(player.getUuid()));
+    }
+
+    private void restoreLabel(ServerPlayerEntity player) {
+        String label = directors == null ? null : directors.label(player.getUuid());
+        if (label != null) {
+            player.setCustomName(Text.literal(label));
+        }
     }
 
     private static void sync(ServerPlayerEntity player, int points) {

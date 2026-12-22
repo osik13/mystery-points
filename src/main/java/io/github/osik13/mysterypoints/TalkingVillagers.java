@@ -49,6 +49,10 @@ final class TalkingVillagers {
     private static final double VOICE_RADIUS = 20;
     private static final double CAPTION_RADIUS = 24;
     private static final double APPROACH_RADIUS = 7;
+    private static final int INSULTS_PER_TURN = 3;
+    private static final long INSULT_GAP_NS = 350_000_000L;
+    private static final long COMFORT_GAP_NS = 750_000_000L;
+    private static final long COMFORT_APPROACH_LIMIT_NS = 4_000_000_000L;
     private static final Gson JSON = new Gson();
 
     private final Map<UUID, Session> listeners = new HashMap<>();
@@ -78,7 +82,7 @@ final class TalkingVillagers {
     private record DialogueSheet(List<RawLine> turns) {}
     private record Visible(MobEntity speaker, String caption, long started) {}
 
-    private enum Phase { FIRST, WAITING_FOR_COMFORT, COMFORT, DONE }
+    private enum Phase { FIRST, BETWEEN_INSULTS, WAITING_FOR_COMFORT, COMFORT, DONE }
 
     private record Voice(Identifier id, RegistryEntry<SoundEvent> sound, List<Cue> cues, long durationMs) {
         private static Voice load(String name, long duration) {
@@ -108,6 +112,7 @@ final class TalkingVillagers {
         final UUID anchor;
         final boolean rude;
         final Set<UUID> hearing = new HashSet<>();
+        final Set<Voice> spokenInsults = new HashSet<>();
         final long created = System.nanoTime();
         Phase phase = Phase.FIRST;
         UUID speaker;
@@ -315,7 +320,7 @@ final class TalkingVillagers {
             if (insults.isEmpty()) {
                 return;
             }
-            voice = chooseLine(narrator, insults, LAST_INSULT);
+            voice = nextInsult(narrator, session);
         } else if (narrator.getCommandTags().contains(KIND)) {
             voice = chooseLine(narrator, greetings, LAST_GREETING);
         } else {
@@ -326,6 +331,16 @@ final class TalkingVillagers {
     }
 
     private static Voice chooseLine(MobEntity narrator, List<Voice> lines, String tagPrefix) {
+        return chooseLine(narrator, lines, tagPrefix, Set.of());
+    }
+
+    private Voice nextInsult(MobEntity narrator, Session session) {
+        Voice voice = chooseLine(narrator, insults, LAST_INSULT, session.spokenInsults);
+        session.spokenInsults.add(voice);
+        return voice;
+    }
+
+    private static Voice chooseLine(MobEntity narrator, List<Voice> lines, String tagPrefix, Set<Voice> excluded) {
         String oldTag = narrator.getCommandTags().stream().filter(tag -> tag.startsWith(tagPrefix))
             .findFirst().orElse(null);
         int previous = -1;
@@ -337,11 +352,13 @@ final class TalkingVillagers {
             }
             narrator.removeCommandTag(oldTag);
         }
-        boolean skipPrevious = previous >= 0 && previous < lines.size() && lines.size() > 1;
-        int index = narrator.getRandom().nextInt(lines.size() - (skipPrevious ? 1 : 0));
-        if (skipPrevious && index >= previous) {
-            index++;
+        var choices = new ArrayList<Integer>(lines.size());
+        for (int i = 0; i < lines.size(); i++) {
+            if (i != previous && !excluded.contains(lines.get(i))) {
+                choices.add(i);
+            }
         }
+        int index = choices.isEmpty() ? previous : choices.get(narrator.getRandom().nextInt(choices.size()));
         narrator.addCommandTag(tagPrefix + index);
         return lines.get(index);
     }
@@ -398,19 +415,27 @@ final class TalkingVillagers {
             session.hearing.clear();
             session.voice = null;
             if (session.phase == Phase.FIRST && session.rude) {
-                session.phase = Phase.WAITING_FOR_COMFORT;
-                session.respondAt = System.nanoTime() + silence(current);
+                boolean more = session.spokenInsults.size() < Math.min(INSULTS_PER_TURN, insults.size());
+                session.phase = more ? Phase.BETWEEN_INSULTS : Phase.WAITING_FOR_COMFORT;
+                session.respondAt = System.nanoTime() + (more ? INSULT_GAP_NS : COMFORT_GAP_NS);
             } else {
                 finish(owner, session);
                 return;
             }
         }
 
-        if (session.phase == Phase.WAITING_FOR_COMFORT) {
+        if (session.phase == Phase.BETWEEN_INSULTS && System.nanoTime() >= session.respondAt) {
+            if (entity instanceof MobEntity rude && isNarrator(rude)) {
+                session.phase = Phase.FIRST;
+                speak(owner, session, rude, nextInsult(rude, session));
+            } else {
+                finish(owner, session);
+            }
+        } else if (session.phase == Phase.WAITING_FOR_COMFORT) {
             MobEntity rude = dialogueMobs.get(session.anchor);
             MobEntity kind = rude == null ? null : partner(rude);
             long now = System.nanoTime();
-            if (kind == null || now >= session.respondAt + 9_000_000_000L) {
+            if (kind == null || now >= session.respondAt + COMFORT_APPROACH_LIMIT_NS) {
                 finish(owner, session);
             } else if (occupiedByAnother(kind.getUuid(), session)) {
                 return;
@@ -447,19 +472,17 @@ final class TalkingVillagers {
         if (anchor == null) {
             return;
         }
-        long next = System.nanoTime() + (9_000L + anchor.getRandom().nextInt(4_001)) * 1_000_000L;
+        boolean rude = session.rude;
+        long next = System.nanoTime() + (rude ? 2_000L + anchor.getRandom().nextInt(1_501)
+            : 9_000L + anchor.getRandom().nextInt(4_001)) * 1_000_000L;
         readyAt.put(anchor.getUuid(), next);
         MobEntity partner = partner(anchor);
         if (partner != null) {
-            readyAt.put(partner.getUuid(), next);
+            readyAt.put(partner.getUuid(), rude ? next + 1_000_000_000L : next);
             if (session.phase == Phase.WAITING_FOR_COMFORT) {
                 stopWalking(partner);
             }
         }
-    }
-
-    private static long silence(MobEntity mob) {
-        return (5_000L + mob.getRandom().nextInt(5_001)) * 1_000_000L;
     }
 
     private static void look(ServerPlayerEntity player, Vec3d target) {
@@ -490,7 +513,7 @@ final class TalkingVillagers {
         if (session == null || session.phase == Phase.DONE) {
             return;
         }
-        if (session.phase == Phase.WAITING_FOR_COMFORT) {
+        if (session.phase == Phase.BETWEEN_INSULTS || session.phase == Phase.WAITING_FOR_COMFORT) {
             frozen.add(session.anchor);
         }
         if (session.voice == null) {

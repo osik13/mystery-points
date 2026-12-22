@@ -15,6 +15,11 @@
 <select id="actor" disabled></select>
 <label for="player">Кому начислять баллы</label>
 <div class="row"><select id="player" required disabled></select><button id="refresh" type="button" aria-label="Обновить список" title="Обновить список">↻</button></div>
+<div id="label-editor" hidden>
+<label for="player-label">Текст над игроком</label>
+<div class="row"><input id="player-label" type="text" maxlength="80" aria-describedby="label-hint"><button id="save-label" type="button">Сохранить</button></div>
+<p id="label-hint" class="binding">Оставь поле пустым, чтобы вернуть ник над игроком.</p>
+</div>
 <p id="binding" class="binding" aria-live="polite"></p>
 <button id="submit" class="primary" type="submit" disabled>Начислить +1 балл</button>
 <div class="resets">
