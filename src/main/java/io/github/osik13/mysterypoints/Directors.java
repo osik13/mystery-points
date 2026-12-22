@@ -10,6 +10,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 final class Directors {
@@ -21,6 +22,11 @@ final class Directors {
     record ListedPlayer(UUID id, String name, UUID target) {}
     private record CachedProfile(UUID uuid, String name) {}
     private record Saved(Map<UUID, Entry> players) {}
+
+    @FunctionalInterface
+    interface ScoreReset {
+        void run() throws IOException;
+    }
 
     Directors(Path file, Path userCache) throws IOException {
         this.file = file;
@@ -72,13 +78,43 @@ final class Directors {
         return entry == null ? null : entry.target();
     }
 
-    String label(UUID id) {
+    String storedLabel(UUID id) {
         Entry entry = known.get(id);
         return entry == null ? null : entry.label();
     }
 
     void setLabel(UUID id, String name, String label) throws IOException {
-        update(id, new Entry(name, target(id), label.isEmpty() ? null : label));
+        update(id, new Entry(name, target(id), label));
+    }
+
+    Set<UUID> resetLabels(UUID selected, ScoreReset resetScores) throws IOException {
+        Map<UUID, Entry> previous = new HashMap<>();
+        known.replaceAll((id, entry) -> {
+            if (entry.label() == null || entry.label().isEmpty() || selected != null && !id.equals(selected)) {
+                return entry;
+            }
+            previous.put(id, entry);
+            return new Entry(entry.name(), entry.target(), "");
+        });
+        boolean saved = false;
+        try {
+            if (!previous.isEmpty()) {
+                save();
+                saved = true;
+            }
+            resetScores.run();
+        } catch (IOException error) {
+            known.putAll(previous);
+            if (saved) {
+                try {
+                    save();
+                } catch (IOException rollback) {
+                    error.addSuppressed(rollback);
+                }
+            }
+            throw error;
+        }
+        return previous.keySet();
     }
 
     List<ListedPlayer> players() {

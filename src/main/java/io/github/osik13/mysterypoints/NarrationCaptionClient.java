@@ -1,19 +1,25 @@
 package io.github.osik13.mysterypoints;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.text.Text;
+import net.minecraft.util.Identifier;
+import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
 public final class NarrationCaptionClient {
     private static final Map<Integer, Caption> CAPTIONS = new HashMap<>();
     private Look look;
+    private List<Integer> prompts = List.of();
 
     private static final class Caption {
         final String text;
@@ -42,6 +48,16 @@ public final class NarrationCaptionClient {
     }
 
     void register() {
+        ClientPlayNetworking.registerGlobalReceiver(NarrationPrompts.ID,
+            (packet, context) -> prompts = packet.entityIds());
+        HudElementRegistry.attachElementAfter(VanillaHudElements.CROSSHAIR,
+            Identifier.of("mystery_points", "narration_prompt"), (draw, tick) -> {
+                MinecraftClient client = MinecraftClient.getInstance();
+                if (client.crosshairTarget instanceof EntityHitResult hit && prompts.contains(hit.getEntity().getId())) {
+                    draw.drawCenteredTextWithShadow(client.textRenderer, "Нажми ПКМ",
+                        draw.getScaledWindowWidth() / 2, draw.getScaledWindowHeight() / 2 + 12, 0xFFFFDC86);
+                }
+            });
         ClientPlayNetworking.registerGlobalReceiver(NarrationCaption.ID, (caption, context) -> {
             Caption previous = CAPTIONS.remove(caption.entityId());
             if (previous != null) {
@@ -68,6 +84,7 @@ public final class NarrationCaptionClient {
             CAPTIONS.values().forEach(Caption::restore);
             CAPTIONS.clear();
             look = null;
+            prompts = List.of();
         }));
     }
 
@@ -88,7 +105,7 @@ public final class NarrationCaptionClient {
             });
         }
         if (look != null && client.player != null) {
-            float t = MathHelper.clamp((System.nanoTime() - look.start()) / 720_000_000.0F, 0.0F, 1.0F);
+            float t = MathHelper.clamp((System.nanoTime() - look.start()) / 425_000_000.0F, 0.0F, 1.0F);
             float easing = t * t * (3.0F - 2.0F * t);
             client.player.setYaw(look.yaw() + easing * look.yawDelta());
             client.player.setPitch(look.pitch() + easing * look.pitchDelta());

@@ -26,6 +26,7 @@ import java.util.function.Supplier;
 
 final class WebPanel implements AutoCloseable {
     private static final Gson JSON = new Gson();
+    private static final int LABEL_LIMIT = 80;
     private final HttpServer http;
     private final ThreadPoolExecutor workers;
     private final String base;
@@ -263,11 +264,12 @@ final class WebPanel implements AutoCloseable {
         if (!allowUpdate(exchange)) {
             return;
         }
-        byte[] body = exchange.getRequestBody().readNBytes(37 + 80 * 4 + 1);
+        int bodyLimit = 37 + LABEL_LIMIT * 4;
+        byte[] body = exchange.getRequestBody().readNBytes(bodyLimit + 1);
         String data = new String(body, StandardCharsets.UTF_8);
         UUID id;
-        if (data.length() < 37 || body.length > 37 + 80 * 4 || data.charAt(36) != ':') {
-            error(exchange, 400, "Выбери игрока и введи текст до 80 символов.");
+        if (data.length() < 37 || body.length > bodyLimit || data.charAt(36) != ':') {
+            error(exchange, 400, "Выбери игрока и введи текст до " + LABEL_LIMIT + " символов.");
             return;
         }
         try {
@@ -277,8 +279,8 @@ final class WebPanel implements AutoCloseable {
             return;
         }
         String text = data.substring(37).strip();
-        if (text.length() > 80 || text.codePoints().anyMatch(c -> Character.isISOControl(c) || c == '§')) {
-            error(exchange, 400, "Введи до 80 символов обычного текста в одну строку.");
+        if (text.length() > LABEL_LIMIT || text.codePoints().anyMatch(c -> Character.isISOControl(c) || c == '§')) {
+            error(exchange, 400, "Введи до " + LABEL_LIMIT + " символов обычного текста в одну строку.");
             return;
         }
         if (!onGameThread(() -> label.save(id, text))) {

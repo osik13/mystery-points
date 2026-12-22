@@ -10,6 +10,8 @@ label{display:block;color:#e3dac6;font-weight:650;margin-bottom:6px}
 select,input,button{font:inherit;color:inherit;min-height:44px;border:2px solid #0e100e;border-radius:0}
 select,input{flex:1;min-width:0;background:#171914;padding:0 10px}
 #label-editor{margin-top:12px}
+.label-details{display:flex;justify-content:space-between;gap:8px}
+#label-count{white-space:nowrap;font-variant-numeric:tabular-nums}
 #actor{width:100%;margin-bottom:14px}
 .binding{color:#c6bea9;margin:6px 0 0;font-size:.875rem;min-height:1.35em}
 button{cursor:pointer;background:#414238;box-shadow:inset 0 2px #6b6d59;font-weight:750;padding:0 14px}

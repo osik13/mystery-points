@@ -17,14 +17,14 @@
 <div class="row"><select id="player" required disabled></select><button id="refresh" type="button" aria-label="Обновить список" title="Обновить список">↻</button></div>
 <div id="label-editor" hidden>
 <label for="player-label">Текст над игроком</label>
-<div class="row"><input id="player-label" type="text" maxlength="80" aria-describedby="label-hint"><button id="save-label" type="button">Сохранить</button></div>
-<p id="label-hint" class="binding">Оставь поле пустым, чтобы вернуть ник над игроком.</p>
+<div class="row"><input id="player-label" type="text" maxlength="80" aria-describedby="label-hint label-count"><button id="save-label" type="button">Сохранить</button></div>
+<div class="label-details binding"><span id="label-hint">Пустое поле возвращает игровой ник.</span><span id="label-count">0 / 80</span></div>
 </div>
 <p id="binding" class="binding" aria-live="polite"></p>
 <button id="submit" class="primary" type="submit" disabled>Начислить +1 балл</button>
 <div class="resets">
-<button id="reset-player" type="button" disabled>Сбросить игроку</button>
-<button id="reset-all" type="button" disabled>Сбросить всем</button>
+<button id="reset-player" type="button" disabled>Сбросить баллы и подпись игрока</button>
+<button id="reset-all" type="button" disabled>Сбросить баллы и подписи всем</button>
 </div>
 </form>
 <p id="status" role="status" aria-live="polite"></p>

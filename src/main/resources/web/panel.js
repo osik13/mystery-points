@@ -3,6 +3,7 @@ const byId = id => document.querySelector('#' + id);
 const player = byId('player');
 const labelEditor = byId('label-editor');
 const playerLabel = byId('player-label');
+const labelCount = byId('label-count');
 const saveLabel = byId('save-label');
 const actor = byId('actor');
 const submit = byId('submit');
@@ -34,6 +35,7 @@ function setBusy(value) {
   resetPlayer.disabled = submit.disabled;
   playerLabel.disabled = submit.disabled;
   saveLabel.disabled = submit.disabled || playerLabel.value.trim() === playerLabel.defaultValue;
+  labelCount.textContent = playerLabel.value.length + ' / ' + playerLabel.maxLength;
   resetAll.disabled = value || !supported;
   refresh.disabled = value;
 }
@@ -250,17 +252,19 @@ document.querySelector('#award').addEventListener('submit', event => {
   });
 });
 resetPlayer.addEventListener('click', () => {
-  if (!player.value || !confirm('Сбросить баллы выбранного игрока?')) return;
+  if (!player.value || !confirm('Сбросить баллы и вернуть игровой ник выбранному игроку?')) return;
   act(async () => {
     const { name } = await post('api/reset', player.value);
-    return 'Баллы игрока ' + name + ' сброшены.';
+    playerLabel.value = playerLabel.defaultValue = '';
+    return 'Баллы и подпись игрока ' + name + ' сброшены.';
   });
 });
 resetAll.addEventListener('click', () => {
-  if (!confirm('Сбросить баллы всех игроков, включая тех, кто сейчас офлайн?')) return;
+  if (!confirm('Сбросить баллы и вернуть игровые ники всем, включая игроков офлайн?')) return;
   act(async () => {
     await post('api/reset-all', '');
-    return 'Баллы всех игроков сброшены.';
+    playerLabel.value = playerLabel.defaultValue = '';
+    return 'Баллы и подписи всех игроков сброшены.';
   });
 });
 load('', true);

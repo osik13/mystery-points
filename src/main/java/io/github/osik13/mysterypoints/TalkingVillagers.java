@@ -53,12 +53,18 @@ final class TalkingVillagers {
     private static final long INSULT_GAP_NS = 350_000_000L;
     private static final long COMFORT_GAP_NS = 750_000_000L;
     private static final long COMFORT_APPROACH_LIMIT_NS = 4_000_000_000L;
+    private static final long MANUAL_DIALOGUE_COOLDOWN_NS = 750_000_000L;
+    private static final long LOGS_CUE_MS = 5_910L;
+    private static final long DESTINATION_CUE_MS = 6_430L;
     private static final Gson JSON = new Gson();
 
     private final Map<UUID, Session> listeners = new HashMap<>();
     private final Map<UUID, Map<Integer, String>> displayed = new HashMap<>();
     private final Map<UUID, MobEntity> dialogueMobs = new HashMap<>();
+    private final Map<UUID, MobEntity> stationaryMobs = new HashMap<>();
+    private final Map<UUID, List<Integer>> shownPrompts = new HashMap<>();
     private final Map<UUID, Long> readyAt = new HashMap<>();
+    private final Map<UUID, Long> clickedAt = new HashMap<>();
     private final Map<UUID, UUID> walkTargets = new HashMap<>();
     private final Voice villagerVoice = Voice.load("villager_voice", 8620);
     private final Voice turtleVoice = Voice.load("turtle_voice", 8960);
@@ -111,9 +117,9 @@ final class TalkingVillagers {
     private static final class Session {
         final UUID anchor;
         final boolean rude;
+        final boolean manual;
         final Set<UUID> hearing = new HashSet<>();
         final Set<Voice> spokenInsults = new HashSet<>();
-        final long created = System.nanoTime();
         Phase phase = Phase.FIRST;
         UUID speaker;
         Voice voice;
@@ -121,11 +127,13 @@ final class TalkingVillagers {
         long respondAt;
         long nextWalk;
         double radius;
-        boolean looked;
+        boolean lookedAtLogs;
+        boolean lookedAtDestination;
 
-        Session(MobEntity narrator, double radius) {
+        Session(MobEntity narrator, double radius, boolean manual) {
             anchor = narrator.getUuid();
             rude = narrator.getCommandTags().contains(RUDE);
+            this.manual = manual;
             this.radius = radius;
         }
 
@@ -166,18 +174,8 @@ final class TalkingVillagers {
                 return ActionResult.PASS;
             }
             if (player instanceof ServerPlayerEntity listener) {
-                Session previous = listeners.get(listener.getUuid());
-                if (isDialogueMob(narrator)) {
-                    if (canStart(narrator) && (previous == null || previous.phase == Phase.DONE)) {
-                        start(listener, narrator);
-                    }
-                } else if (previous != null && previous.anchor.equals(narrator.getUuid()) &&
-                    System.nanoTime() - previous.created >= 125_000_000) {
-                    stop(listener);
-                    start(listener, narrator);
-                } else if (canStart(narrator) && (previous == null || !previous.anchor.equals(narrator.getUuid()))) {
-                    stop(listener);
-                    start(listener, narrator);
+                if (canClick(listener, narrator)) {
+                    start(listener, narrator, true);
                 }
             }
             return ActionResult.SUCCESS;
@@ -187,18 +185,25 @@ final class TalkingVillagers {
                 configureMovement(mob);
                 if (isDialogueMob(mob)) {
                     dialogueMobs.put(mob.getUuid(), mob);
+                } else {
+                    stationaryMobs.put(mob.getUuid(), mob);
                 }
             }
         });
         ServerEntityEvents.ENTITY_UNLOAD.register((entity, world) -> {
             dialogueMobs.remove(entity.getUuid());
+            stationaryMobs.remove(entity.getUuid());
+            clickedAt.remove(entity.getUuid());
             walkTargets.remove(entity.getUuid());
         });
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
             listeners.clear();
             displayed.clear();
             dialogueMobs.clear();
+            stationaryMobs.clear();
+            shownPrompts.clear();
             readyAt.clear();
+            clickedAt.clear();
             walkTargets.clear();
             NpcSpeechMovement.update(Set.of());
         });
@@ -228,7 +233,8 @@ final class TalkingVillagers {
             player.sendMessage(Text.literal("Не удалось поставить говорящего персонажа."), false);
             return 0;
         }
-        player.sendMessage(Text.literal("Персонаж поставлен. Подойди на четыре блока или нажми по нему ПКМ."), false);
+        player.sendMessage(Text.literal(role == null ? "Персонаж поставлен. Нажми по нему ПКМ."
+            : "Персонаж поставлен. Подойди ближе или нажми по нему ПКМ."), false);
         return 1;
     }
 
@@ -248,21 +254,31 @@ final class TalkingVillagers {
         NpcSpeechMovement.update(frozen);
         for (ServerPlayerEntity player : players) {
             updateAudience(player, visible);
+            updatePrompts(player);
         }
         var entries = listeners.entrySet().iterator();
         while (entries.hasNext()) {
             var entry = entries.next();
             if (!online.contains(entry.getKey())) {
-                stopVoice(server, entry.getValue());
+                Session session = entry.getValue();
+                if (session.phase != Phase.DONE) {
+                    stopVoice(server, session);
+                    stopApproach(session);
+                }
                 entries.remove();
             }
         }
         displayed.keySet().retainAll(online);
+        shownPrompts.keySet().retainAll(online);
     }
 
     private void updateListener(ServerPlayerEntity player) {
         var world = player.getEntityWorld();
         Session session = listeners.get(player.getUuid());
+        if (session != null && session.phase == Phase.DONE) {
+            listeners.remove(player.getUuid());
+            session = null;
+        }
         if (session != null) {
             Entity anchor = world.getEntity(session.anchor);
             Entity speaker = session.speaker == null ? null : world.getEntity(session.speaker);
@@ -270,11 +286,7 @@ final class TalkingVillagers {
                 if (inRange(player, anchor, TALK_RADIUS) || inRange(player, speaker, TALK_RADIUS)) {
                     session.radius = TALK_RADIUS;
                 }
-                if (session.phase == Phase.DONE && anchor instanceof MobEntity narrator && isDialogueMob(narrator)) {
-                    startNearby(player, true);
-                } else {
-                    progress(player, session);
-                }
+                progress(player, session);
                 return;
             }
             stop(player);
@@ -282,15 +294,15 @@ final class TalkingVillagers {
         if (!player.isAlive() || player.isSpectator()) {
             return;
         }
-        startNearby(player, false);
+        startNearby(player);
     }
 
-    private void startNearby(ServerPlayerEntity player, boolean dialogueOnly) {
+    private void startNearby(ServerPlayerEntity player) {
         player.getEntityWorld().getEntitiesByClass(MobEntity.class, player.getBoundingBox().expand(TALK_RADIUS),
-                narrator -> (!dialogueOnly || isDialogueMob(narrator)) &&
+                narrator -> isDialogueMob(narrator) &&
                     inRange(player, narrator, TALK_RADIUS) && canStart(narrator))
             .stream().min(Comparator.comparingDouble(player::squaredDistanceTo))
-            .ifPresent(narrator -> start(player, narrator));
+            .ifPresent(narrator -> start(player, narrator, false));
     }
 
     private boolean occupied(UUID id) {
@@ -301,7 +313,7 @@ final class TalkingVillagers {
         for (Session session : listeners.values()) {
             if (session != except && session.phase != Phase.DONE &&
                 (id.equals(session.anchor) || id.equals(session.speaker) ||
-                    session.rude && id.equals(partnerId(dialogueMobs.get(session.anchor))))) {
+                    session.rude && !session.manual && id.equals(partnerId(dialogueMobs.get(session.anchor))))) {
                 return true;
             }
         }
@@ -313,8 +325,16 @@ final class TalkingVillagers {
         return !occupied(narrator.getUuid()) && (available == null || System.nanoTime() - available >= 0);
     }
 
-    private void start(ServerPlayerEntity player, MobEntity narrator) {
-        Session session = new Session(narrator, Math.max(TALK_RADIUS, Math.sqrt(player.squaredDistanceTo(narrator)) + 0.1));
+    private boolean canClick(ServerPlayerEntity player, MobEntity narrator) {
+        Session previous = listeners.get(player.getUuid());
+        Long available = clickedAt.get(narrator.getUuid());
+        return player.isAlive() && !player.isSpectator() && !occupied(narrator.getUuid()) &&
+            (previous == null || previous.phase == Phase.DONE) && (available == null || System.nanoTime() - available >= 0);
+    }
+
+    private void start(ServerPlayerEntity player, MobEntity narrator, boolean manual) {
+        Session session = new Session(narrator,
+            Math.max(TALK_RADIUS, Math.sqrt(player.squaredDistanceTo(narrator)) + 0.1), manual);
         Voice voice;
         if (session.rude) {
             if (insults.isEmpty()) {
@@ -402,19 +422,15 @@ final class TalkingVillagers {
             }
 
             long elapsed = session.elapsedMs();
-            if (session.voice == turtleVoice && elapsed >= 6430 && !session.looked) {
-                session.looked = true;
-                Vec3d logs = CarriedLogs.nearestCluster(owner, 16);
-                if (logs != null) {
-                    look(owner, logs);
-                }
+            if (session.voice == turtleVoice) {
+                updateTurtleLook(owner, session, elapsed);
             }
             if (elapsed < session.voice.durationMs()) {
                 return;
             }
             session.hearing.clear();
             session.voice = null;
-            if (session.phase == Phase.FIRST && session.rude) {
+            if (session.phase == Phase.FIRST && session.rude && !session.manual) {
                 boolean more = session.spokenInsults.size() < Math.min(INSULTS_PER_TURN, insults.size());
                 session.phase = more ? Phase.BETWEEN_INSULTS : Phase.WAITING_FOR_COMFORT;
                 session.respondAt = System.nanoTime() + (more ? INSULT_GAP_NS : COMFORT_GAP_NS);
@@ -472,6 +488,12 @@ final class TalkingVillagers {
         if (anchor == null) {
             return;
         }
+        if (session.manual) {
+            long next = System.nanoTime() + MANUAL_DIALOGUE_COOLDOWN_NS;
+            clickedAt.put(anchor.getUuid(), next);
+            readyAt.merge(anchor.getUuid(), next, Math::max);
+            return;
+        }
         boolean rude = session.rude;
         long next = System.nanoTime() + (rude ? 2_000L + anchor.getRandom().nextInt(1_501)
             : 9_000L + anchor.getRandom().nextInt(4_001)) * 1_000_000L;
@@ -486,8 +508,21 @@ final class TalkingVillagers {
     }
 
     private static void look(ServerPlayerEntity player, Vec3d target) {
-        if (ServerPlayNetworking.canSend(player, NarrationLook.ID)) {
+        if (target != null && ServerPlayNetworking.canSend(player, NarrationLook.ID)) {
             ServerPlayNetworking.send(player, new NarrationLook(target));
+        }
+    }
+
+    private static void updateTurtleLook(ServerPlayerEntity player, Session session, long elapsed) {
+        if (!session.lookedAtLogs && elapsed >= LOGS_CUE_MS) {
+            session.lookedAtLogs = true;
+            if (elapsed < DESTINATION_CUE_MS) {
+                look(player, CarriedLogs.nearestCluster(player, 16));
+            }
+        }
+        if (!session.lookedAtDestination && elapsed >= DESTINATION_CUE_MS) {
+            session.lookedAtDestination = true;
+            look(player, TurtleDestination.nearest(player));
         }
     }
 
@@ -557,6 +592,24 @@ final class TalkingVillagers {
             displayed.remove(player.getUuid());
         } else {
             displayed.put(player.getUuid(), next);
+        }
+    }
+
+    private void updatePrompts(ServerPlayerEntity player) {
+        if (!ServerPlayNetworking.canSend(player, NarrationPrompts.ID)) {
+            return;
+        }
+        List<Integer> next = stationaryMobs.values().stream()
+            .filter(mob -> inRange(player, mob, TALK_RADIUS) && canClick(player, mob))
+            .sorted(Comparator.comparingDouble(player::squaredDistanceTo)).limit(NarrationPrompts.LIMIT)
+            .map(MobEntity::getId).sorted().toList();
+        if (!next.equals(shownPrompts.getOrDefault(player.getUuid(), List.of()))) {
+            ServerPlayNetworking.send(player, new NarrationPrompts(next));
+            if (next.isEmpty()) {
+                shownPrompts.remove(player.getUuid());
+            } else {
+                shownPrompts.put(player.getUuid(), next);
+            }
         }
     }
 

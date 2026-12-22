@@ -30,8 +30,10 @@ public final class MysteryPoints implements ModInitializer {
         PayloadTypeRegistry.playS2C().register(PointsPayload.ID, PointsPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(NarrationCaption.ID, NarrationCaption.CODEC);
         PayloadTypeRegistry.playS2C().register(NarrationLook.ID, NarrationLook.CODEC);
+        PayloadTypeRegistry.playS2C().register(NarrationPrompts.ID, NarrationPrompts.CODEC);
         PointsRod.register(this::useRod);
         new CarriedLogs().register();
+        TurtleDestination.register();
         new TalkingVillagers().register();
         ServerLifecycleEvents.SERVER_STARTED.register(this::start);
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
@@ -90,8 +92,13 @@ public final class MysteryPoints implements ModInitializer {
                     id -> changeScore(server, id, true),
                     id -> changeScore(server, id, false),
                     () -> {
-                        scores.resetAll();
-                        server.getPlayerManager().getPlayerList().forEach(player -> sync(player, 0));
+                        var cleared = directors.resetLabels(null, scores::resetAll);
+                        for (var player : server.getPlayerManager().getPlayerList()) {
+                            if (cleared.contains(player.getUuid())) {
+                                player.setCustomName(null);
+                            }
+                            sync(player, 0);
+                        }
                         return null;
                     }
                 );
@@ -135,21 +142,24 @@ public final class MysteryPoints implements ModInitializer {
         if (award) {
             points = scores.award(id);
         } else {
-            scores.reset(id);
+            if (directors.resetLabels(id, () -> scores.reset(id)).contains(id)) {
+                player.setCustomName(null);
+            }
         }
         sync(player, points);
         return online(player, points);
     }
 
     private WebPanel.OnlinePlayer online(ServerPlayerEntity player, int points) {
+        String label = directors == null ? null : directors.storedLabel(player.getUuid());
         return new WebPanel.OnlinePlayer(player.getUuid().toString(), player.getName().getString(), points,
-            directors == null ? null : directors.label(player.getUuid()));
+            label == null || label.isEmpty() ? null : label);
     }
 
     private void restoreLabel(ServerPlayerEntity player) {
-        String label = directors == null ? null : directors.label(player.getUuid());
+        String label = directors == null ? null : directors.storedLabel(player.getUuid());
         if (label != null) {
-            player.setCustomName(Text.literal(label));
+            player.setCustomName(label.isEmpty() ? null : Text.literal(label));
         }
     }
 
